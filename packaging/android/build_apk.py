@@ -42,8 +42,8 @@ LABEL = "ShulkDS"
 # CI builds, signed with that repository's test key: the release key stays out of it.
 DEV_SUFFIX = ".dev"
 VARIANTS = {"dev": (DEV_SUFFIX, " Dev"), "preview": (".preview", " Preview")}
-VERSION_NAME = "1.0.4"
-VERSION_CODE = 44
+VERSION_NAME = "1.0.5"
+VERSION_CODE = 48
 MIN_SDK = 26  # AAudio (cpal)
 TARGET_SDK = 35
 PLATFORM = 36
@@ -228,14 +228,19 @@ def link_resources(aapt2, android_jar, out, assets, variant, abi=ABI):
     (out / "AndroidManifest.xml").write_text(manifest, encoding="utf-8")
     res = out / "res"
     shutil.rmtree(res, ignore_errors=True)
+    icon_set = "shulkds-dev" if variant == "dev" else "shulkds"
     for folder in ICONS:
         target = res / folder
         target.mkdir(parents=True)
-        src_dir = ROOT / "packaging" / "icons" / "shulkds" / folder
+        src_dir = ROOT / "packaging" / "icons" / icon_set / folder
         shutil.copyfile(src_dir / "ic_launcher.png", target / "ic_launcher.png")
         shutil.copyfile(src_dir / "ic_launcher_foreground.png", target / "ic_launcher_foreground.png")
     # The window themes (res/: the starting window's icon and background).
     shutil.copytree(HERE / "res", res, dirs_exist_ok=True)
+    if variant == "dev":
+        for rel in ("drawable/ic_launcher_background.xml", "values-v31/themes.xml"):
+            p = res / rel
+            p.write_text(p.read_text(encoding="utf-8").replace("#FF1B1424", "#FF101B26"), encoding="utf-8")
     shortcuts = res / "xml" / "shortcuts.xml"
     shortcuts.write_text(shortcuts.read_text(encoding="utf-8").replace("@APPLICATION_ID@", application_id), encoding="utf-8")
     # Match the setup dialogs without loading Rust or the game's renderer.

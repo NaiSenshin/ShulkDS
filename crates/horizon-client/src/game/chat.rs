@@ -708,6 +708,9 @@ impl Game<'_> {
         self.left = false;
         self.right = false;
         self.capture(false);
+        if self.sleeping.is_none() {
+            self.request_field_soft_keyboard();
+        }
     }
     pub(super) fn close_chat(&mut self, reason: ChatExit) {
         // InBedChatScreen.onClose: leaving the screen means getting up; the
@@ -1049,7 +1052,11 @@ impl Game<'_> {
             }
         }
         if let Some(screen) = self.ui.chat_screen.as_mut() {
+            let on_input = screen.input.contains(cursor.0 as f64, cursor.1 as f64);
             if screen.click(&m, &c, cursor.0 as f64, cursor.1 as f64) {
+                if on_input {
+                    self.request_field_soft_keyboard();
+                }
                 return;
             }
         } else {
@@ -1750,4 +1757,47 @@ mod tests {
         );
         assert_eq!(shared.nodes.len(), vanilla.nodes.len());
     }
+
+    #[test]
+    fn default_chat_shown_migration_runs_once_and_respects_later_changes() {
+        use horizon_client::settings::Settings;
+        let dir = std::env::temp_dir().join(format!("shulkds-chat-mig-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let options_path = dir.join("options.txt");
+
+        let mut settings = Settings::default();
+        settings.chat_visibility = 2;
+        settings.save(&options_path);
+
+        ensure_default_chat_shown_once(&dir, &mut settings, &options_path);
+        assert_eq!(settings.chat_visibility, 0);
+        assert_eq!(Settings::load(&options_path).chat_visibility, 0);
+
+        // User subsequently changes Chat Visibility back to Hidden (2): next launch preserves it.
+        settings.chat_visibility = 2;
+        settings.save(&options_path);
+        ensure_default_chat_shown_once(&dir, &mut settings, &options_path);
+        assert_eq!(settings.chat_visibility, 2);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// One-time client migration so existing installs default `chatVisibility` to Shown (`0`).
+pub(super) fn ensure_default_chat_shown_once(
+    player_dir: &Path,
+    settings: &mut horizon_client::settings::Settings,
+    options_path: &Path,
+) {
+    let marker = player_dir.join(".shulkds_chat_shown_v1");
+    if marker.exists() {
+        return;
+    }
+    if settings.chat_visibility != 0 {
+        settings.chat_visibility = 0;
+        settings.save(options_path);
+    }
+    let _ = std::fs::create_dir_all(player_dir);
+    let _ = std::fs::write(&marker, b"1");
 }

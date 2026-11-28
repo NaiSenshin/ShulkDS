@@ -15729,6 +15729,11 @@ impl Game<'_> {
             let (tx, ty) = Creative::tab_position(t);
             if cx >= ox + tx && cx < ox + tx + 26.0 && cy >= oy + ty && cy < oy + ty + 32.0 {
                 select_creative_tab(&mut self.creative_screen, &mut self.inv_clicks, i);
+                if self.creative_screen.tab().search {
+                    self.request_field_soft_keyboard();
+                } else {
+                    self.dismiss_soft_keyboard();
+                }
                 self.refresh_saved_hotbars();
                 self.inv_drag = None;
                 self.last_inv_click = None;
@@ -15786,6 +15791,7 @@ impl Game<'_> {
         search.y = y;
         search.width = w;
         search.click(&self.gui.atlas, mx, shift, false);
+        self.request_field_soft_keyboard();
         true
     }
     /// Copy the live player and world state into the `Level` that gets saved.
@@ -19026,6 +19032,25 @@ impl Game<'_> {
                     state,
                     button: MouseButton::Left,
                     ..
+                } if self.shulkds_title_split_mode()
+                    && self.shulkds_osk_open()
+                    && self.shulkds_title.top_create_origin.is_some()
+                    && state == ElementState::Pressed =>
+                {
+                    let cursor = self.cursor;
+                    if self.handle_top_create_click(cursor) {
+                        if let Some(action) = self.shulkds_title.pending_action.take() {
+                            self.save_title_options();
+                            self.title_action(event_loop, action)?;
+                            self.reopen_data_packs(event_loop)?;
+                        }
+                        return Ok(());
+                    }
+                }
+                WindowEvent::MouseInput {
+                    state,
+                    button: MouseButton::Left,
+                    ..
                 } if self.title.is_some()
                     && !self.shulkds_title_split_mode()
                     && state == ElementState::Pressed =>
@@ -19044,8 +19069,17 @@ impl Game<'_> {
                     if sound {
                         self.audio.play_button_click();
                     }
+                    let acted = !matches!(action, Action::None);
                     self.title_action(event_loop, action)?;
                     self.reopen_data_packs(event_loop)?;
+                    let on_field = self.title.as_mut().is_some_and(|t| {
+                        t.text_field_at(cursor, gui) || (acted && t.text_focused())
+                    });
+                    if on_field {
+                        self.request_field_soft_keyboard();
+                    } else if self.shulkds.config.enabled && !acted {
+                        self.dismiss_soft_keyboard();
+                    }
                 }
                 // AbstractSelectionList.mouseClicked: the world list takes a
                 // click of any button, so the middle one selects its row
@@ -23490,6 +23524,13 @@ pub fn run_with() -> Result<()> {
     let first_start = !options_txt.exists();
     #[allow(unused_mut)]
     let mut early_settings = Settings::load(&options_txt);
+    if options.execution_role.is_client() && !options.offscreen && !synchronous_startup(&options) {
+        chat::ensure_default_chat_shown_once(
+            &horizon_client::logging::player_dir(),
+            &mut early_settings,
+            &options_txt,
+        );
+    }
     // A phone's first start: settings for what it can take, saved before anything reads them.
     #[cfg(target_os = "android")]
     if first_start && let Some(tier) = horizon_client::system_stats::Tier::here() {

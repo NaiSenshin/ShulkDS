@@ -65,6 +65,31 @@ struct Pending {
     before: Vec<Rect>,
 }
 
+/// Touch hit-testing and repeat state for the ShulkDS bottom-screen on-screen keyboard.
+#[derive(Default)]
+pub(super) struct ShulkdsOskUi {
+    /// Bottom-GUI bounding box (`[x, y, w, h]`) for each `(row, col)` key rendered this frame.
+    pub(super) key_rects: Vec<(usize, usize, [f32; 4])>,
+    /// Bottom-GUI bounding box for the header `[Paste]` action button.
+    pub(super) paste_rect: Option<[f32; 4]>,
+    /// Bottom-GUI bounding box for the header `[Close]` action button.
+    pub(super) close_rect: Option<[f32; 4]>,
+    /// Currently touched `(row, col)` key, if a bottom pointer is held over a key.
+    pub(super) pressed_key: Option<(usize, usize)>,
+    /// Auto-repeat timer for held touch keys (`Backspace`, `Space`, `Left`, `Right`).
+    pub(super) touch_repeat: Option<(usize, usize, Instant, bool)>,
+}
+
+impl ShulkdsOskUi {
+    pub(super) fn clear(&mut self) {
+        self.key_rects.clear();
+        self.paste_rect = None;
+        self.close_rect = None;
+        self.pressed_key = None;
+        self.touch_repeat = None;
+    }
+}
+
 #[derive(Default)]
 pub(super) struct MenuCursor {
     /// Where the pad put the pointer (GUI pixels); `None` while the mouse
@@ -96,7 +121,9 @@ pub(super) struct MenuCursor {
     /// The on-screen keyboard, open over a text field.
     pub(super) osk: Option<Keyboard>,
     /// The keyboard was closed on this screen (it doesn't open by itself again).
-    osk_dismissed: bool,
+    pub(super) osk_dismissed: bool,
+    /// Layout rects and touch hold/repeat state for the ShulkDS bottom-screen keyboard.
+    pub(super) shulkds_osk: ShulkdsOskUi,
     /// The keyboard drives the focus (`key_focus`: Tab, the arrows, Enter):
     /// focus mode whatever the controller options say, the OS pointer shown.
     pub(super) keyboard: bool,
@@ -127,6 +154,7 @@ impl MenuCursor {
     }
 
     pub(super) fn close_osk(&mut self) -> bool {
+        self.shulkds_osk.clear();
         if self.osk.take().is_some() {
             self.osk_dismissed = true;
             return true;
@@ -250,6 +278,11 @@ impl Game<'_> {
                             kind: Kind::Button,
                         }),
                 );
+                if let Some(field) =
+                    station_field_target(self.station_typing(), self.use_legacy_gui(), ox, oy)
+                {
+                    targets.push(field);
+                }
                 targets.extend(self.recipe_book_targets());
             }
             Screen::Creative => {
@@ -278,6 +311,11 @@ impl Game<'_> {
                         for c in 0..9 {
                             targets.push(slot(ox + 9.0 + c as f32 * 18.0, oy + 112.0));
                         }
+                    }
+                    if let Some(field) =
+                        creative_search_field_target(self.creative_screen.tab().search, ox, oy)
+                    {
+                        targets.push(field);
                     }
                     for (i, t) in self.creative_screen.tabs.iter().enumerate() {
                         // A tab of another page of mods' tabs isn't drawn: its place is another's.
@@ -516,16 +554,49 @@ impl Game<'_> {
             }
         }
         // The on-screen keyboard takes every button while it is open.
-        if let Some(keyboard) = self.pad.menu.osk.as_mut() {
-            if let Some(out) = keyboard.button(button) {
+        if self.pad.menu.osk.is_some() {
+            let shulkds = self.shulkds.config.enabled;
+            let (out, moved) = {
+                let keyboard = self.pad.menu.osk.as_mut().expect("checked osk");
+                let before = keyboard.signature();
+                let out = if shulkds {
+                    keyboard.shulkds_button(button)
+                } else {
+                    keyboard.button(button)
+                };
+                (out, keyboard.signature() != before)
+            };
+            if let Some(out) = out {
+                if shulkds {
+                    if matches!(out, osk::Output::Close) {
+                        self.audio.play_ui_back();
+                    } else {
+                        self.audio.play_button_click();
+                    }
+                }
                 self.pad_osk_output(out);
+            } else if shulkds && moved {
+                self.audio.play_ui_focus();
             }
             if matches!(
                 button,
                 Button::DPadUp | Button::DPadDown | Button::DPadLeft | Button::DPadRight
-            ) {
+            ) || (shulkds
+                && matches!(
+                    button,
+                    Button::West | Button::LeftBumper | Button::RightBumper
+                ))
+            {
                 self.pad.menu.repeat = Some((button, Instant::now(), false));
             }
+            return Ok(());
+        }
+        if button == Button::South
+            && self.shulkds.config.enabled
+            && self.screen == Screen::Chat
+            && self.title.is_none()
+        {
+            self.pad_open_keyboard();
             return Ok(());
         }
         if self.shulkds_title_split_mode() && self.shulkds_title_pad_button(event_loop, button)? {
@@ -661,8 +732,34 @@ impl Game<'_> {
 
     /// One D-pad (or stick) step in either mode.
     fn pad_step(&mut self, event_loop: &dyn EventLoopCtl, button: Button) {
-        if let Some(keyboard) = self.pad.menu.osk.as_mut() {
-            keyboard.step(button);
+        if self.pad.menu.osk.is_some() {
+            let shulkds = self.shulkds.config.enabled;
+            if shulkds
+                && matches!(
+                    button,
+                    Button::West | Button::LeftBumper | Button::RightBumper
+                )
+            {
+                let out = self
+                    .pad
+                    .menu
+                    .osk
+                    .as_mut()
+                    .and_then(|keyboard| keyboard.shulkds_button(button));
+                if let Some(out) = out {
+                    self.pad_osk_output(out);
+                }
+            } else if let Some(keyboard) = self.pad.menu.osk.as_mut() {
+                let before = keyboard.position();
+                if shulkds {
+                    keyboard.shulkds_step(button);
+                } else {
+                    keyboard.step(button);
+                }
+                if shulkds && keyboard.position() != before {
+                    self.audio.play_ui_focus();
+                }
+            }
             return;
         }
         // Splitscreen Setup with a player held: the stick cycles it as the D-pad does.
@@ -892,6 +989,9 @@ impl Game<'_> {
             (selected + count - 1) % count
         };
         super::select_creative_tab(&mut self.creative_screen, &mut self.inv_clicks, tab);
+        if self.creative_screen.tab().search {
+            self.request_field_soft_keyboard();
+        }
         self.refresh_saved_hotbars();
         self.inv_drag = None;
         self.last_inv_click = None;
@@ -911,8 +1011,10 @@ impl Game<'_> {
         self.pad.menu.last_poll = Some(now);
         self.key_focus_frame();
         self.sync_legacy_crafting_session();
-        let in_menu =
-            self.pad_in_menu() && (self.settings.controller.enabled || self.pad.menu.keyboard);
+        let in_menu = self.pad_in_menu()
+            && (self.settings.controller.enabled
+                || self.pad.menu.keyboard
+                || self.shulkds_osk_open());
         if !in_menu {
             let menu = &mut self.pad.menu;
             menu.keyboard = false;
@@ -927,6 +1029,7 @@ impl Game<'_> {
             menu.nudge = None;
             menu.osk = None;
             menu.osk_dismissed = false;
+            menu.shulkds_osk.clear();
             self.pad_show_os_pointer(true);
             return;
         }
@@ -1058,6 +1161,7 @@ impl Game<'_> {
                 }
             }
         }
+        self.tick_shulkds_osk_touch_repeat();
         self.pad_auto_keyboard();
         // Vanilla's keyboard focus leaves the mouse pointer alone.
         self.pad_show_os_pointer(self.pad.menu.pos.is_none() || self.pad.menu.keyboard);
@@ -1476,7 +1580,9 @@ impl Game<'_> {
                     cx >= x && cy >= y && cx < x + w && cy < y + h
                 })
                 .map(|t| t.rect);
-            self.pad.menu.close_osk();
+            if !self.shulkds.config.enabled {
+                self.pad.menu.close_osk();
+            }
         }
     }
 
@@ -1541,16 +1647,17 @@ impl Game<'_> {
         (self.screen == Screen::Chat && self.title.is_none())
             || self.sign_edit.is_some()
             || matches!(self.book, Some(super::books::BookScreen::Edit { .. }))
+            || self.command_block_screen.is_some()
             || self.legacy_creative_search_active()
             || (self.screen == Screen::Creative && self.creative_screen.tab().search)
             || self.recipe_search_focused()
             || self.station_typing()
     }
 
-    /// Open the on-screen keyboard over the focused field: Android's soft keyboard
-    /// in ShulkDS mode, Steam's on a Steam Deck, else Horizon's controller grid.
+    /// Open the on-screen keyboard over the focused field: ShulkDS's bottom-screen
+    /// keyboard in ShulkDS mode, Steam's on a Steam Deck, else Horizon's controller grid.
     fn pad_open_keyboard(&mut self) {
-        if cfg!(target_os = "android") && self.shulkds.config.enabled {
+        if self.shulkds.config.enabled {
             self.request_field_soft_keyboard();
             return;
         }
@@ -1596,14 +1703,20 @@ impl Game<'_> {
         let (key, text) = match &out {
             Output::Text(t) => (None, Some(t.as_str())),
             Output::Backspace => (Some(KeyCode::Backspace), None),
+            Output::Left => (Some(KeyCode::ArrowLeft), None),
+            Output::Right => (Some(KeyCode::ArrowRight), None),
             Output::Enter => (Some(KeyCode::Enter), None),
             Output::Close => {
-                self.pad.menu.osk = None;
-                self.pad.menu.osk_dismissed = true;
+                self.pad.menu.close_osk();
+                let _ = self.dismiss_soft_keyboard();
                 return;
             }
         };
         let backspace = key == Some(KeyCode::Backspace);
+        let arrow = match key {
+            Some(k @ (KeyCode::ArrowLeft | KeyCode::ArrowRight)) => Some(k),
+            _ => None,
+        };
         if self.screen == Screen::Chat && self.title.is_none() {
             match text {
                 Some(t) => self.chat_type(t),
@@ -1613,9 +1726,17 @@ impl Game<'_> {
             self.sign_input(key, text);
         } else if self.book.is_some() {
             self.book_input(key, text);
+        } else if self.command_block_screen.is_some() {
+            if let Some(t) = text {
+                self.command_block_type(t);
+            } else if let Some(k) = key {
+                self.command_block_key_code(k, None, None);
+            }
         } else if self.legacy_creative_search_active() {
             let tab = self.legacy_creative.tab;
-            if backspace {
+            if let Some(k) = arrow {
+                self.legacy_creative.search.key(k, false, false);
+            } else if backspace {
                 self.legacy_creative
                     .search
                     .key(KeyCode::Backspace, false, false);
@@ -1631,21 +1752,37 @@ impl Game<'_> {
                 }
             }
         } else if self.screen == Screen::Creative && self.creative_screen.tab().search {
-            if backspace {
+            if let Some(k) = arrow {
+                self.creative_screen.search.key(k, false, false);
+            } else if backspace {
                 self.creative_search_backspace(false);
             } else if key != Some(KeyCode::Enter) {
                 self.creative_search_edit(text);
             }
         } else if self.recipe_search_focused() {
-            if key != Some(KeyCode::Enter) {
+            if let Some(k) = arrow {
+                if let Some(search) = self.recipe_search_box() {
+                    search.key(k, false, false);
+                }
+            } else if key != Some(KeyCode::Enter) {
                 self.recipe_text(text, backspace);
             }
         } else if self.station_typing() {
-            if key != Some(KeyCode::Enter) {
+            if let Some(k) = arrow {
+                let _ = self.station_key(k);
+            } else if key != Some(KeyCode::Enter) {
                 self.station_text(text, backspace);
             }
         } else if self.screen == Screen::WorldOptions {
-            if key != Some(KeyCode::Enter) {
+            if let Some(k) = arrow {
+                if let Some(rules) = self.world_rules().filter(|r| r.typing()) {
+                    rules.edit(|b| {
+                        b.key(k, false, false);
+                    });
+                } else if let Some(port) = self.world_options_port() {
+                    port.key(k, false, false);
+                }
+            } else if key != Some(KeyCode::Enter) {
                 self.world_options_text(text);
             }
         } else if self.screen == Screen::Options {
@@ -1667,16 +1804,25 @@ impl Game<'_> {
                     }
                 }
                 Some(KeyCode::Backspace) => self.title_edit(None, true),
+                Some(k @ (KeyCode::ArrowLeft | KeyCode::ArrowRight)) => {
+                    if let Some(t) = self.title.as_mut() {
+                        t.field_key(k, false, false);
+                    }
+                }
                 _ => self.title_edit(text, false),
             }
         }
-        // Enter ends the typing; a field that closed with it closes the keyboard.
-        if key == Some(KeyCode::Enter)
+        // Enter ends the typing (except multi-line signs and book pages);
+        // closing the field also dismisses the keyboard.
+        let keep_open_on_enter = self.sign_edit.is_some()
+            || matches!(self.book, Some(super::books::BookScreen::Edit { .. }));
+        if (key == Some(KeyCode::Enter) && !keep_open_on_enter)
             || (!self.pad_typing()
                 && self.title.is_none()
                 && !matches!(self.screen, Screen::Options | Screen::WorldOptions))
         {
-            self.pad.menu.osk = None;
+            self.pad.menu.close_osk();
+            let _ = self.dismiss_soft_keyboard();
         }
     }
 
@@ -1689,6 +1835,9 @@ impl Game<'_> {
             return;
         }
         if let Some(keyboard) = &self.pad.menu.osk {
+            if self.shulkds.config.enabled {
+                return;
+            }
             let at_top = self
                 .pad
                 .menu
@@ -1824,6 +1973,33 @@ fn menu_repeat_interval(button: Button, repeating: bool, repeats: u32, fast_craf
     }
 }
 
+fn station_field_target(
+    station_typing: bool,
+    use_legacy_gui: bool,
+    ox: f32,
+    oy: f32,
+) -> Option<Target> {
+    if !station_typing {
+        return None;
+    }
+    let rect = if use_legacy_gui {
+        [ox + 72.0, oy + 26.0, 120.0, 18.0]
+    } else {
+        [ox + 62.0, oy + 24.0, 103.0, 12.0]
+    };
+    Some(Target {
+        rect,
+        kind: Kind::Field,
+    })
+}
+
+fn creative_search_field_target(search_tab: bool, ox: f32, oy: f32) -> Option<Target> {
+    search_tab.then_some(Target {
+        rect: [ox + 82.0, oy + 6.0, 80.0, 9.0],
+        kind: Kind::Field,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1938,5 +2114,21 @@ mod tests {
         assert!(!field_at(&targets, (50.0, 29.0)));
         assert!(!field_at(&targets, (5.0, 5.0)), "a button is not a field");
         assert!(!field_at(&[], (5.0, 5.0)));
+    }
+
+    #[test]
+    fn field_targets_include_anvil_and_classic_creative_search() {
+        assert!(station_field_target(false, false, 10.0, 20.0).is_none());
+        let vanilla = station_field_target(true, false, 10.0, 20.0).unwrap();
+        assert_eq!(vanilla.kind, Kind::Field);
+        assert_eq!(vanilla.rect, [72.0, 44.0, 103.0, 12.0]);
+        let legacy = station_field_target(true, true, 10.0, 20.0).unwrap();
+        assert_eq!(legacy.kind, Kind::Field);
+        assert_eq!(legacy.rect, [82.0, 46.0, 120.0, 18.0]);
+
+        assert!(creative_search_field_target(false, 10.0, 20.0).is_none());
+        let search = creative_search_field_target(true, 10.0, 20.0).unwrap();
+        assert_eq!(search.kind, Kind::Field);
+        assert_eq!(search.rect, [92.0, 26.0, 80.0, 9.0]);
     }
 }

@@ -3900,6 +3900,20 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
         });
         selection
     }
+    /// The focused text field's cursor and anchor selection, in character indices.
+    pub fn focused_field_selection(&mut self) -> Option<(usize, usize)> {
+        if let Some(rules) = self.rules.get_mut() {
+            let (_, edit) = rules.typed_box()?;
+            return Some((edit.cursor, edit.highlight));
+        }
+        let (id, value, max) = self.focused_field()?;
+        let mut value = value.clone();
+        let mut selection = None;
+        self.caret.get_mut().edit(id, &mut value, max, |edit| {
+            selection = Some((edit.cursor, edit.highlight));
+        });
+        selection
+    }
     /// Apply the whole IME replacement, including its cursor and selection.
     pub fn set_account_field(&mut self, text: &str, cursor: usize, anchor: usize) {
         if !matches!(self.mode, Mode::Account(_)) {
@@ -4644,20 +4658,29 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
         logo_y: f32,
         logo_scale: f32,
         hide_splash: bool,
+        dev_logo: bool,
     ) {
-        let (ax, ay) = if atlas.sprites.contains_key("shulkds/logo_dualscreen") {
+        let sprite = if dev_logo && atlas.sprites.contains_key("shulkds/logo_dualscreen_dev") {
+            "shulkds/logo_dualscreen_dev"
+        } else {
+            "shulkds/logo_dualscreen"
+        };
+        let (ax, ay) = if atlas.sprites.contains_key(sprite) {
             let lw = 280.0 * logo_scale;
-            let lh = lw * (215.0 / 1024.0);
-            batch.sprite_scaled(
-                atlas,
-                "shulkds/logo_dualscreen",
-                (center_x - lw * 0.5).floor(),
-                logo_y,
-                lw,
-                lh,
-                u32::MAX,
-            );
-            (center_x + lw * 0.42, logo_y + lh * 1.24)
+            let base_lh = lw * (215.0 / 1024.0);
+            let lh = if sprite == "shulkds/logo_dualscreen_dev" {
+                lw * (330.0 / 1024.0)
+            } else {
+                base_lh
+            };
+            let logo_x = (center_x - lw * 0.5).floor()
+                - if sprite == "shulkds/logo_dualscreen_dev" {
+                    4.0 * logo_scale
+                } else {
+                    0.0
+                };
+            batch.sprite_scaled(atlas, sprite, logo_x, logo_y, lw, lh, u32::MAX);
+            (logo_x + lw * 0.92, logo_y + base_lh * 1.24)
         } else {
             let lw = 256.0 * logo_scale;
             let lh = 44.0 * logo_scale;

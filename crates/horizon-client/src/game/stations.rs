@@ -1365,6 +1365,7 @@ impl Game<'_> {
         s.rename.y = y;
         s.rename.width = w;
         s.rename.click(&self.gui.atlas, mx, shift, false);
+        self.request_field_soft_keyboard();
         true
     }
     /// AnvilScreen's name box, drawn after the station picture.
@@ -1719,8 +1720,15 @@ impl Game<'_> {
                     let atlas = &self.gui.atlas;
                     batch.text_styled(atlas, &title, ox + 73.0, oy + 11.0, GREY, false);
                     batch.text(atlas, &inventory_label, ox + 10.0, oy + 105.0, GREY, false);
-                } else if kind == Kind::Grindstone || kind == Kind::Smithing || kind == Kind::Cartography {
-                    let ph = if kind == Kind::Cartography { 254.0 } else { 215.0 };
+                } else if kind == Kind::Grindstone
+                    || kind == Kind::Smithing
+                    || kind == Kind::Cartography
+                {
+                    let ph = if kind == Kind::Cartography {
+                        254.0
+                    } else {
+                        215.0
+                    };
                     self.legacy_panel(batch, ox, oy, 207.0, ph);
                     if kind == Kind::Cartography {
                         self.legacy_player_inv_21(batch, ox, oy, 10.0, 156.0, 225.0);
@@ -1771,9 +1779,10 @@ impl Game<'_> {
                     let (tx, ty) = match kind {
                         Kind::Grindstone => (10.0, 11.0),
                         Kind::Smithing => (56.0, 25.0),
-                        Kind::Cartography => {
-                            (((207.0 - atlas.font.width_text(&title)) * 0.5).floor(), 10.0)
-                        }
+                        Kind::Cartography => (
+                            ((207.0 - atlas.font.width_text(&title)) * 0.5).floor(),
+                            10.0,
+                        ),
                         _ => (10.0, 11.0),
                     };
                     batch.text_styled(atlas, &title, ox + tx, oy + ty, GREY, false);
@@ -1801,8 +1810,13 @@ impl Game<'_> {
                             self.legacy_recess(batch, ox + 164.5, oy + 7.0, 32.0, 64.0);
                             self.legacy_slot_box(batch, ox + 166.0, oy + 75.0, 32.0);
                         }
-                        Kind::Stonecutter | Kind::Anvil | Kind::Beacon | Kind::Merchant
-                        | Kind::Grindstone | Kind::Smithing | Kind::Cartography => {}
+                        Kind::Stonecutter
+                        | Kind::Anvil
+                        | Kind::Beacon
+                        | Kind::Merchant
+                        | Kind::Grindstone
+                        | Kind::Smithing
+                        | Kind::Cartography => {}
                     }
                     let atlas = &self.gui.atlas;
                     batch.text_styled(atlas, &title, ox + 14.0, oy + 10.0, GREY, false);
@@ -1962,12 +1976,7 @@ impl Game<'_> {
                             let c = ((-9937334i32) & 16711422) >> 1;
                             let msg_color = argb(c | 0xFF00_0000u32 as i32);
                             self.galactic_deferred(
-                                batch,
-                                &message,
-                                sga_x,
-                                sga_y,
-                                text_width,
-                                msg_color,
+                                batch, &message, sga_x, sga_y, text_width, msg_color,
                             );
                             -12550384
                         } else {

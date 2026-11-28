@@ -335,6 +335,12 @@ impl Game<'_> {
             right,
         );
         self.ui.options = ui;
+        if !right
+            && self.ui.options.text_focused()
+            && self.ui.options.text_field_at(self.cursor.0, self.cursor.1)
+        {
+            self.request_field_soft_keyboard();
+        }
         self.handle_option_events(events)
     }
     pub(super) fn options_drag(&mut self) -> Result<()> {

@@ -121,13 +121,17 @@ final class TextMirror extends EditText {
     /** Focused, holding the game's field, and the keyboard up. */
     void show(String text, int cursor, int anchor, int maxLength, int flags, int generation) {
         active = true;
+        setVisibility(VISIBLE);
         setFocusable(true);
         setFocusableInTouchMode(true);
         update(text, cursor, anchor, maxLength, flags, generation);
         requestFocus();
+        if (keyboard != null) {
+            keyboard.restartInput(this);
+        }
         removeCallbacks(showKeyboard);
         showTries = 0;
-        showKeyboard.run();
+        post(showKeyboard);
     }
 
     /** showKeyboard's attempts so far. */
@@ -140,28 +144,28 @@ final class TextMirror extends EditText {
             if (!active) {
                 return;
             }
-            if (!hasFocus()) {
+            if (!hasFocus() || !hasWindowFocus()) {
                 requestFocus();
-                if (++showTries < 20) {
-                    postDelayed(this, 50);
+                if (++showTries < 30) {
+                    postDelayed(this, 40);
                 }
                 return;
             }
-            if (!keyboard.showSoftInput(TextMirror.this, InputMethodManager.SHOW_IMPLICIT)) {
-                if (android.os.Build.VERSION.SDK_INT >= 30) {
-                    android.view.WindowInsetsController insetsController = getWindowInsetsController();
-                    if (insetsController != null) {
-                        insetsController.show(android.view.WindowInsets.Type.ime());
-                    }
-                }
-                if (++showTries < 20) {
-                    postDelayed(this, 50);
-                }
-            } else if (android.os.Build.VERSION.SDK_INT >= 30) {
+            if (keyboard != null && !keyboard.isActive(TextMirror.this)) {
+                keyboard.restartInput(TextMirror.this);
+            }
+            boolean shown = keyboard != null
+                    && (keyboard.showSoftInput(TextMirror.this, 0)
+                            || keyboard.showSoftInput(
+                                    TextMirror.this, InputMethodManager.SHOW_IMPLICIT));
+            if (android.os.Build.VERSION.SDK_INT >= 30) {
                 android.view.WindowInsetsController insetsController = getWindowInsetsController();
                 if (insetsController != null) {
                     insetsController.show(android.view.WindowInsets.Type.ime());
                 }
+            }
+            if (!shown && ++showTries < 30) {
+                postDelayed(this, 40);
             }
         }
     };

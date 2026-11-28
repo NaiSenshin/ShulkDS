@@ -739,6 +739,8 @@ impl Game<'_> {
             return true;
         }
         // Search box.
+        let mut clicked_search = false;
+        let mut unfocused_search = false;
         if let Some(search) = self.recipe_ui.search.as_mut() {
             search.x = xo + 25.0;
             search.y = yo + 13.0;
@@ -753,9 +755,18 @@ impl Game<'_> {
                     let idx = search.index_at(&self.gui.atlas, cursor.0);
                     search.set_cursor(idx, false);
                 }
-                return true;
+                clicked_search = true;
+            } else {
+                unfocused_search = search.focused;
+                search.focused = false;
             }
-            search.focused = false;
+        }
+        if clicked_search {
+            self.request_field_soft_keyboard();
+            return true;
+        }
+        if unfocused_search {
+            self.dismiss_soft_keyboard();
         }
         // The craftable filter.
         if inside(cursor, xo + 110.0, yo + 12.0, 26.0, 16.0) {

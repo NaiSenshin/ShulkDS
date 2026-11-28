@@ -11,6 +11,7 @@
 
 use super::Game;
 use horizon_client::{
+    clipboard::Clipboard,
     dual_screen::{
         BottomPointerAction, DashboardTab, HotbarPosition, LidSleepMode, PointerButton,
         ViewportRect,
@@ -892,6 +893,11 @@ impl Game<'_> {
     ) {
         if self.shulkds_title_active() {
             self.draw_shulkds_title_bottom(batch, rect);
+            return;
+        }
+        if self.shulkds_osk_open() {
+            self.draw_shulkds_bottom_backdrop(batch, rect);
+            self.draw_shulkds_bottom_osk(batch, [rect.x, rect.y, rect.width, rect.height]);
             return;
         }
         if Self::should_auto_return_bottom_carried(
@@ -2540,6 +2546,7 @@ impl Game<'_> {
                 mix_bytes(h, &[0xff]);
             }
         }
+        let osk_open = self.shulkds_osk_open();
         let mut h: u64 = 0xcbf2_9ce4_8422_2325;
         mix_bytes(&mut h, &sec_size[0].to_le_bytes());
         mix_bytes(&mut h, &sec_size[1].to_le_bytes());
@@ -2547,6 +2554,7 @@ impl Game<'_> {
             &mut h,
             &[
                 u8::from(self.title.is_some()),
+                u8::from(osk_open),
                 u8::from(self.remote_overlay_active()),
                 u8::from(self.is_shulkds_paused()),
                 self.shulkds.dashboard.active_tab as u8,
@@ -2589,6 +2597,25 @@ impl Game<'_> {
         }
         if self.title.is_some() {
             mix_bytes(&mut h, &self.shulkds_title.hud_signature().to_le_bytes());
+        }
+        if osk_open {
+            let osk_sig = self.pad.menu.osk.as_ref().map_or(0, |k| k.signature());
+            mix_bytes(&mut h, &osk_sig.to_le_bytes());
+            let pressed = self.pad.menu.shulkds_osk.pressed_key;
+            mix_bytes(
+                &mut h,
+                &[
+                    pressed.map_or(0xff, |(r, _)| r as u8),
+                    pressed.map_or(0xff, |(_, c)| c as u8),
+                ],
+            );
+            let (label, val, cursor, masked) = self.active_text_field_preview();
+            mix_bytes(&mut h, label.as_bytes());
+            mix_bytes(&mut h, val.as_bytes());
+            mix_bytes(&mut h, &cursor.to_le_bytes());
+            mix_bytes(&mut h, &[u8::from(masked)]);
+            let blink = ((self.started.elapsed().as_millis() / 450) % 2) as u8;
+            mix_bytes(&mut h, &[blink]);
         }
         for slot in self.inventory.iter().take(9) {
             mix_opt_stack(&mut h, slot.as_ref());
@@ -2663,6 +2690,35 @@ impl Game<'_> {
             let now = Instant::now();
             self.last_input = now;
             self.shulkds.dashboard.last_bottom_touch = Some(now);
+        }
+        if self.shulkds_osk_open() {
+            let rect = self.shulkds_bottom_gui_rect();
+            let nx = norm_x.clamp(0.0, 1.0);
+            let ny = norm_y.clamp(0.0, 1.0);
+            let pos = (rect.x + nx * rect.width, rect.y + ny * rect.height);
+            self.shulkds.dashboard.norm_pointer_x = nx;
+            self.shulkds.dashboard.norm_pointer_y = ny;
+            self.shulkds.dashboard.pointer_x = pos.0;
+            self.shulkds.dashboard.pointer_y = pos.1;
+            match action {
+                BottomPointerAction::Down { button } => {
+                    if button == PointerButton::Primary {
+                        self.shulkds.dashboard.pointer_down = true;
+                        let _ = self.handle_shulkds_osk_pointer(Some(pos), Some(true));
+                    }
+                }
+                BottomPointerAction::Move => {
+                    if self.shulkds.dashboard.pointer_down {
+                        let _ = self.handle_shulkds_osk_pointer(Some(pos), None);
+                    }
+                }
+                BottomPointerAction::Up { .. } => {
+                    self.shulkds.dashboard.pointer_down = false;
+                    let _ = self.handle_shulkds_osk_pointer(Some(pos), Some(false));
+                }
+                BottomPointerAction::Scroll { .. } => {}
+            }
+            return;
         }
         if self.shulkds_title_active() {
             self.handle_shulkds_title_pointer(norm_x, norm_y, action);
@@ -4235,6 +4291,624 @@ impl Game<'_> {
             }
             self.secondary_compositor = Some(comp);
         }
+    }
+
+    /// Return `(label, text, cursor_char_index, is_masked)` for whichever text field currently has focus.
+    fn active_text_field_preview(&mut self) -> (String, String, usize, bool) {
+        if self.screen == super::Screen::Chat && self.title.is_none() {
+            if let Some(screen) = self.ui.chat_screen.as_ref() {
+                return (
+                    "Chat / Commands".to_owned(),
+                    screen.input.value.clone(),
+                    screen.input.cursor,
+                    false,
+                );
+            }
+        } else if let Some(edit) = self.sign_edit.as_ref() {
+            return (
+                format!("Sign Line {}/4", edit.line + 1),
+                edit.edit.value.clone(),
+                edit.edit.cursor,
+                false,
+            );
+        } else if let Some(book) = self.book.as_ref() {
+            match book {
+                super::books::BookScreen::Edit {
+                    signing: true,
+                    title_edit,
+                    ..
+                } => {
+                    return (
+                        "Book Title".to_owned(),
+                        title_edit.value.clone(),
+                        title_edit.cursor,
+                        false,
+                    );
+                }
+                super::books::BookScreen::Edit {
+                    pages,
+                    page,
+                    page_edit,
+                    ..
+                } => {
+                    return (
+                        format!("Book Page {}/{}", page + 1, pages.len().max(1)),
+                        page_edit.value.clone(),
+                        page_edit.cursor,
+                        false,
+                    );
+                }
+                super::books::BookScreen::View { .. } => {}
+            }
+        } else if let Some(cmd) = self.command_block_screen.as_ref() {
+            return (
+                "Command Block".to_owned(),
+                cmd.command.input.value.clone(),
+                cmd.command.input.cursor,
+                false,
+            );
+        } else if let Some(station) = self
+            .station
+            .as_ref()
+            .filter(|s| s.kind == super::stations::Kind::Anvil)
+        {
+            return (
+                "Anvil Rename".to_owned(),
+                station.rename.value.clone(),
+                station.rename.cursor,
+                false,
+            );
+        } else if self.legacy_creative_search_active() {
+            let s = &self.legacy_creative.search;
+            return (
+                "Creative Search".to_owned(),
+                s.value.clone(),
+                s.cursor,
+                false,
+            );
+        } else if self.screen == super::Screen::Creative && self.creative_screen.tab().search {
+            let s = &self.creative_screen.search;
+            return (
+                "Creative Search".to_owned(),
+                s.value.clone(),
+                s.cursor,
+                false,
+            );
+        } else if self.recipe_search_focused() {
+            if let Some(s) = self.recipe_search_box() {
+                return ("Recipe Search".to_owned(), s.value.clone(), s.cursor, false);
+            }
+        } else if self.screen == super::Screen::WorldOptions {
+            if let Some(rules) = self.world_rules().filter(|r| r.typing())
+                && let Some((_, box_)) = rules.typed_box()
+            {
+                return (
+                    "Game Rules".to_owned(),
+                    box_.value.clone(),
+                    box_.cursor,
+                    false,
+                );
+            }
+            if let Some(port) = self.world_options_port() {
+                return (
+                    "LAN Port".to_owned(),
+                    port.value.clone(),
+                    port.cursor,
+                    false,
+                );
+            }
+        } else if self.screen == super::Screen::Options {
+            if let Some(typed) = self.ui.options.focused_text() {
+                let label = if typed.search {
+                    "Settings Search"
+                } else {
+                    "Option Text"
+                };
+                return (label.to_owned(), typed.value, typed.selection.0, false);
+            }
+        } else if let Some(title) = self.title.as_mut() {
+            if let Some(rules) = title.creation_rules().filter(|r| r.typing())
+                && let Some((_, box_)) = rules.typed_box()
+            {
+                return (
+                    "Game Rules".to_owned(),
+                    box_.value.clone(),
+                    box_.cursor,
+                    false,
+                );
+            }
+            let masked = title.password_focused();
+            let selection = title.focused_field_selection();
+            if let Some((id, value, _)) = title.focused_field() {
+                let value = value.clone();
+                let label = match id.0 {
+                    "world.name" => "World Name",
+                    "world.seed" => "World Seed",
+                    "world.search" => "Search Worlds",
+                    "world.edit-name" => "Rename World",
+                    "world.flat-share" => "Preset Code",
+                    "server.name" => "Server Name",
+                    "server.address" | "server.direct" => "Server Address",
+                    "friend.code" => "Invite Code",
+                    "friend.relay" => "Relay Server",
+                    s if s.starts_with("account-") => "Account Field",
+                    _ => "Text Input",
+                };
+                let cursor = selection
+                    .map(|(c, _)| c)
+                    .unwrap_or_else(|| value.chars().count());
+                return (label.to_owned(), value, cursor, masked);
+            }
+        }
+        ("Keyboard".to_owned(), String::new(), 0, false)
+    }
+
+    fn handle_shulkds_osk_paste(&mut self) {
+        let clip = self.clipboard.get();
+        if clip.is_empty() {
+            return;
+        }
+        let multiline = matches!(
+            self.book,
+            Some(super::books::BookScreen::Edit { signing: false, .. })
+        );
+        let clean: String = if multiline {
+            clip.chars()
+                .filter(|&c| c == '\n' || !c.is_control())
+                .collect()
+        } else {
+            clip.chars()
+                .map(|c| if c == '\r' || c == '\n' { ' ' } else { c })
+                .filter(|c| !c.is_control())
+                .collect()
+        };
+        if !clean.is_empty() {
+            self.pad_osk_output(horizon_client::osk::Output::Text(clean));
+        }
+    }
+
+    pub(super) fn tick_shulkds_osk_touch_repeat(&mut self) {
+        let Some((row, col, since, repeating)) = self.pad.menu.shulkds_osk.touch_repeat else {
+            return;
+        };
+        if !self.shulkds_osk_open() {
+            self.pad.menu.shulkds_osk.touch_repeat = None;
+            return;
+        }
+        let wait = if repeating { 0.08 } else { 0.35 };
+        let now = Instant::now();
+        if now.duration_since(since).as_secs_f32() >= wait {
+            self.pad.menu.shulkds_osk.touch_repeat = Some((row, col, now, true));
+            let out = self
+                .pad
+                .menu
+                .osk
+                .as_mut()
+                .and_then(|keyboard| keyboard.shulkds_press_at(row, col));
+            if let Some(out) = out {
+                self.pad_osk_output(out);
+            }
+        }
+    }
+
+    fn draw_mc_key_button(
+        &self,
+        batch: &mut HudBatch,
+        rect: [f32; 4],
+        highlighted: bool,
+        tint: u32,
+        focus_ring: bool,
+    ) {
+        let a = &self.gui.atlas;
+        let [x, y, w, h] = rect;
+        let sprite = if highlighted {
+            "gui/sprites/widget/button_highlighted"
+        } else {
+            "gui/sprites/widget/button"
+        };
+        if a.sprites.contains_key(sprite) {
+            nine_slice(batch, a, sprite, x, y, w, h, tint);
+        } else {
+            let fill = if highlighted {
+                LCE_BTN_HOVER
+            } else {
+                LCE_BTN_BG
+            };
+            batch.fill(a, x, y, w, h, PANEL_BORDER);
+            batch.fill(
+                a,
+                x + 1.0,
+                y + 1.0,
+                (w - 2.0).max(1.0),
+                (h - 2.0).max(1.0),
+                fill,
+            );
+        }
+        if focus_ring {
+            let ring = rgba(0xFF, 0xEC, 0x64, 0xFF);
+            batch.fill(a, x, y, w, 1.0, ring);
+            batch.fill(a, x, y + h - 1.0, w, 1.0, ring);
+            batch.fill(a, x, y, 1.0, h, ring);
+            batch.fill(a, x + w - 1.0, y, 1.0, h, ring);
+        }
+    }
+
+    fn visible_preview_window(
+        atlas: &horizon_client::hud::HudAtlas,
+        display: &str,
+        cursor: usize,
+        max_w: f32,
+    ) -> (String, String) {
+        let chars: Vec<char> = display.chars().collect();
+        let cursor = cursor.min(chars.len());
+        let span_str = |a: usize, b: usize| -> String { chars[a..b].iter().collect() };
+        let mut start = 0;
+        let left_budget = (max_w * 0.72).max(24.0);
+        while start < cursor && HudBatch::text_width(atlas, &span_str(start, cursor)) > left_budget
+        {
+            start += 1;
+        }
+        let mut end = cursor;
+        while end < chars.len() && HudBatch::text_width(atlas, &span_str(start, end + 1)) <= max_w {
+            end += 1;
+        }
+        while start > 0 && HudBatch::text_width(atlas, &span_str(start - 1, end)) <= max_w {
+            start -= 1;
+        }
+        (span_str(start, end), span_str(start, cursor))
+    }
+
+    /// Render the dedicated Minecraft-themed in-client keyboard onto the ShulkDS bottom screen.
+    pub(super) fn draw_shulkds_bottom_osk(&mut self, batch: &mut HudBatch, rect: [f32; 4]) {
+        use horizon_client::osk::{Key, Keyboard};
+
+        let Some((rows, focused_pos, shifted, caps, symbols)) =
+            self.pad.menu.osk.as_ref().map(|k| {
+                (
+                    k.shulkds_rows(),
+                    k.position(),
+                    k.is_shifted(),
+                    k.is_caps(),
+                    k.is_symbols(),
+                )
+            })
+        else {
+            self.pad.menu.shulkds_osk.clear();
+            return;
+        };
+
+        self.pad.menu.shulkds_osk.key_rects.clear();
+        self.pad.menu.shulkds_osk.paste_rect = None;
+        self.pad.menu.shulkds_osk.close_rect = None;
+
+        let (field_label, raw_value, cursor, masked) = self.active_text_field_preview();
+        let [bx, by, bw, bh] = rect;
+        let pad = 6.0;
+        let pw = (bw - pad * 2.0).min(520.0).max(160.0);
+        let ph = (bh - pad * 2.0).max(120.0);
+        let px = (bx + (bw - pw) * 0.5).floor();
+        let py = (by + (bh - ph) * 0.5).floor();
+        self.draw_3ds_panel(batch, px, py, pw, ph);
+
+        // Header: active field label + [Paste] / [Close] buttons
+        let inner_x = px + 8.0;
+        let inner_w = (pw - 16.0).max(120.0);
+        let hdr_y = py + 7.0;
+        batch.text(
+            &self.gui.atlas,
+            &field_label,
+            inner_x + 1.0,
+            hdr_y + 4.0,
+            TEXT_DARK,
+            false,
+        );
+
+        let act_w = 40.0;
+        let act_h = 15.0;
+        let close_rect = [inner_x + inner_w - act_w, hdr_y, act_w, act_h];
+        let paste_rect = [close_rect[0] - 4.0 - act_w, hdr_y, act_w, act_h];
+        self.pad.menu.shulkds_osk.paste_rect = Some(paste_rect);
+        self.pad.menu.shulkds_osk.close_rect = Some(close_rect);
+
+        self.draw_mc_key_button(batch, paste_rect, false, u32::MAX, false);
+        let pw_txt = HudBatch::text_width(&self.gui.atlas, "Paste");
+        batch.text(
+            &self.gui.atlas,
+            "Paste",
+            (paste_rect[0] + (act_w - pw_txt) * 0.5).floor(),
+            paste_rect[1] + 4.0,
+            TEXT_WHITE,
+            true,
+        );
+        self.draw_mc_key_button(
+            batch,
+            close_rect,
+            false,
+            rgba(0xFF, 0xCC, 0xCC, 0xFF),
+            false,
+        );
+        let cw_txt = HudBatch::text_width(&self.gui.atlas, "Close");
+        batch.text(
+            &self.gui.atlas,
+            "Close",
+            (close_rect[0] + (act_w - cw_txt) * 0.5).floor(),
+            close_rect[1] + 4.0,
+            TEXT_WHITE,
+            true,
+        );
+
+        // Live Minecraft text preview box with pixel caret
+        let box_y = hdr_y + 18.0;
+        let box_h = 20.0;
+        if self
+            .gui
+            .atlas
+            .sprites
+            .contains_key("gui/sprites/widget/text_field_highlighted")
+        {
+            nine_slice(
+                batch,
+                &self.gui.atlas,
+                "gui/sprites/widget/text_field_highlighted",
+                inner_x,
+                box_y,
+                inner_w,
+                box_h,
+                u32::MAX,
+            );
+        } else {
+            batch.fill(
+                &self.gui.atlas,
+                inner_x,
+                box_y,
+                inner_w,
+                box_h,
+                rgba(0xA0, 0xA0, 0xA0, 0xFF),
+            );
+            batch.fill(
+                &self.gui.atlas,
+                inner_x + 1.0,
+                box_y + 1.0,
+                inner_w - 2.0,
+                box_h - 2.0,
+                rgba(0x00, 0x00, 0x00, 0xFF),
+            );
+        }
+
+        let display: String = raw_value
+            .chars()
+            .map(|c| {
+                if masked {
+                    '*'
+                } else if c == '\n' {
+                    ' '
+                } else {
+                    c
+                }
+            })
+            .collect();
+        let text_max_w = (inner_w - 10.0).max(40.0);
+        let (visible, prefix) =
+            Self::visible_preview_window(&self.gui.atlas, &display, cursor, text_max_w);
+        let text_x = inner_x + 5.0;
+        let text_y = box_y + 6.0;
+        batch.text(&self.gui.atlas, &visible, text_x, text_y, TEXT_WHITE, true);
+        if (self.started.elapsed().as_millis() / 450) % 2 == 0 {
+            let caret_x = text_x + HudBatch::text_width(&self.gui.atlas, &prefix);
+            batch.fill(
+                &self.gui.atlas,
+                caret_x,
+                box_y + 4.0,
+                1.5,
+                12.0,
+                rgba(0xFF, 0xFF, 0xA0, 0xFF),
+            );
+        }
+
+        // Recessed key tray + Xbox Chatpad legend footer
+        let foot_h = 12.0;
+        let tray_y = box_y + box_h + 5.0;
+        let tray_h = (py + ph - 6.0 - foot_h - tray_y).max(70.0);
+        self.draw_lce_content_panel(batch, inner_x, tray_y, inner_w, tray_h);
+
+        let keys_x = inner_x + 4.0;
+        let keys_y = tray_y + 4.0;
+        let keys_w = (inner_w - 8.0).max(100.0);
+        let keys_h = (tray_h - 8.0).max(58.0);
+        let gap = 2.0;
+        let row_h = ((keys_h - gap * 4.0) / 5.0).floor().max(10.0);
+        let pressed = self.pad.menu.shulkds_osk.pressed_key;
+
+        for (r_idx, row) in rows.iter().enumerate() {
+            let ky = (keys_y + r_idx as f32 * (row_h + gap)).floor();
+            let total_gap = gap * (row.len().saturating_sub(1) as f32);
+            let unit_w = (keys_w - total_gap).max(10.0) / 10.0;
+            for (c_idx, (key, _)) in row.iter().enumerate() {
+                let (left_u, span_u) = Keyboard::shulkds_span(row, c_idx);
+                let kx = (keys_x + left_u * unit_w + c_idx as f32 * gap).floor();
+                let kw = if c_idx + 1 == row.len() {
+                    (keys_x + keys_w - kx).floor().max(8.0)
+                } else {
+                    (span_u * unit_w).floor().max(8.0)
+                };
+                let k_rect = [kx, ky, kw, row_h];
+                self.pad
+                    .menu
+                    .shulkds_osk
+                    .key_rects
+                    .push((r_idx, c_idx, k_rect));
+
+                let is_focused = focused_pos == (r_idx, c_idx);
+                let is_pressed = pressed == Some((r_idx, c_idx));
+                let (label, tint): (String, u32) = match *key {
+                    Key::Char(ch) => (
+                        if shifted {
+                            ch.to_uppercase().collect()
+                        } else {
+                            ch.to_string()
+                        },
+                        u32::MAX,
+                    ),
+                    Key::Shift => {
+                        if caps {
+                            ("CAPS".to_owned(), rgba(0xFF, 0xDC, 0x72, 0xFF))
+                        } else if shifted {
+                            ("SHIFT".to_owned(), rgba(0xA4, 0xE2, 0xFF, 0xFF))
+                        } else {
+                            ("Shift".to_owned(), u32::MAX)
+                        }
+                    }
+                    Key::Layer => {
+                        if symbols {
+                            ("ABC".to_owned(), rgba(0xA4, 0xE2, 0xFF, 0xFF))
+                        } else {
+                            ("?123".to_owned(), u32::MAX)
+                        }
+                    }
+                    Key::Left => ("<".to_owned(), u32::MAX),
+                    Key::Space => ("Space".to_owned(), u32::MAX),
+                    Key::Right => (">".to_owned(), u32::MAX),
+                    Key::Backspace => ("Del".to_owned(), rgba(0xFF, 0xCC, 0xC4, 0xFF)),
+                    Key::Done => ("Enter".to_owned(), rgba(0xB8, 0xF8, 0xB8, 0xFF)),
+                };
+
+                self.draw_mc_key_button(batch, k_rect, is_pressed || is_focused, tint, is_focused);
+                let lw = HudBatch::text_width(&self.gui.atlas, &label);
+                let text_scale = if lw > kw - 4.0 {
+                    ((kw - 4.0) / lw.max(1.0)).clamp(0.65, 1.0)
+                } else {
+                    1.0
+                };
+                let tx = (kx + (kw - lw * text_scale) * 0.5).floor();
+                let ty = (ky + (row_h - 8.0 * text_scale) * 0.5).floor();
+                if (text_scale - 1.0).abs() < f32::EPSILON {
+                    batch.text(&self.gui.atlas, &label, tx, ty, TEXT_WHITE, true);
+                } else {
+                    batch.text_scaled(
+                        &self.gui.atlas,
+                        &label,
+                        tx,
+                        ty,
+                        text_scale,
+                        TEXT_WHITE,
+                        true,
+                    );
+                }
+            }
+        }
+
+        let hint = "A:Type  X:Del  Y:Space  L1/R1:Cursor  L2:Shift  R2:Sym  Start:Enter  B:Close";
+        let hint_w = HudBatch::text_width(&self.gui.atlas, hint);
+        let hint_scale = (inner_w / hint_w.max(1.0)).min(0.85);
+        let hx = (inner_x + (inner_w - hint_w * hint_scale) * 0.5).floor();
+        let hy = (tray_y + tray_h + 3.0).floor();
+        batch.text_scaled(&self.gui.atlas, hint, hx, hy, hint_scale, TEXT_DARK, false);
+    }
+
+    pub(super) fn handle_shulkds_osk_pointer(
+        &mut self,
+        pos: Option<(f32, f32)>,
+        pressed: Option<bool>,
+    ) -> bool {
+        use horizon_client::osk::{Key, Output};
+
+        let hit = |r: [f32; 4], (x, y): (f32, f32)| -> bool {
+            x >= r[0] && y >= r[1] && x < r[0] + r[2] && y < r[1] + r[3]
+        };
+
+        if pressed == Some(false) {
+            self.pad.menu.shulkds_osk.pressed_key = None;
+            self.pad.menu.shulkds_osk.touch_repeat = None;
+            return true;
+        }
+        let Some(p) = pos else {
+            return false;
+        };
+
+        if pressed == Some(true) {
+            if self
+                .pad
+                .menu
+                .shulkds_osk
+                .close_rect
+                .is_some_and(|r| hit(r, p))
+            {
+                self.audio.play_ui_back();
+                self.pad_osk_output(Output::Close);
+                return true;
+            }
+            if self
+                .pad
+                .menu
+                .shulkds_osk
+                .paste_rect
+                .is_some_and(|r| hit(r, p))
+            {
+                self.audio.play_button_click();
+                self.handle_shulkds_osk_paste();
+                return true;
+            }
+            let target = self
+                .pad
+                .menu
+                .shulkds_osk
+                .key_rects
+                .iter()
+                .find(|(_, _, r)| hit(*r, p))
+                .map(|&(row, col, _)| (row, col));
+            if let Some((row, col)) = target {
+                self.pad.menu.shulkds_osk.pressed_key = Some((row, col));
+                let repeatable = self.pad.menu.osk.as_ref().is_some_and(|k| {
+                    let rows = k.shulkds_rows();
+                    rows.get(row)
+                        .and_then(|r| r.get(col))
+                        .is_some_and(|(key, _)| {
+                            matches!(key, Key::Left | Key::Space | Key::Right | Key::Backspace)
+                        })
+                });
+                self.pad.menu.shulkds_osk.touch_repeat = if repeatable {
+                    Some((row, col, Instant::now(), false))
+                } else {
+                    None
+                };
+                let out = self
+                    .pad
+                    .menu
+                    .osk
+                    .as_mut()
+                    .and_then(|keyboard| keyboard.shulkds_press_at(row, col));
+                if let Some(out) = out {
+                    self.audio.play_button_click();
+                    self.pad_osk_output(out);
+                } else {
+                    self.audio.play_ui_focus();
+                }
+                return true;
+            }
+            return true;
+        }
+
+        // Drag move while pressed: track finger across keys and cancel repeat if moved off.
+        let hovered = self
+            .pad
+            .menu
+            .shulkds_osk
+            .key_rects
+            .iter()
+            .find(|(_, _, r)| hit(*r, p))
+            .map(|&(row, col, _)| (row, col));
+        self.pad.menu.shulkds_osk.pressed_key = hovered;
+        if let Some((r, c, _, _)) = self.pad.menu.shulkds_osk.touch_repeat
+            && hovered != Some((r, c))
+        {
+            self.pad.menu.shulkds_osk.touch_repeat = None;
+        }
+        if let Some((r, c)) = hovered
+            && let Some(keyboard) = self.pad.menu.osk.as_mut()
+        {
+            keyboard.set_position(r, c);
+        }
+        true
     }
 }
 

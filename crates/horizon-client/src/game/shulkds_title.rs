@@ -78,6 +78,7 @@ enum HitAct {
     OptionsPage(Page),
     OptionsDone,
     ModalBack,
+    ModalOpenKeyboard,
     UpdateAction(u8),
 }
 
@@ -103,6 +104,7 @@ pub(super) struct ShulkdsTitleState {
     focus_idx: usize,
     last_mode_tag: u8,
     pending_row_focus: Option<usize>,
+    pub(super) top_create_origin: Option<(f32, f32)>,
     hits: Vec<HitItem>,
 }
 
@@ -112,6 +114,7 @@ impl ShulkdsTitleState {
         h = h.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ u64::from(self.world_scroll.to_bits());
         h = h.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ u64::from(self.server_scroll.to_bits());
         h ^ (u64::from(self.pointer_down) << 63)
+            ^ (u64::from(self.top_create_origin.is_some()) << 62)
     }
 }
 
@@ -131,6 +134,7 @@ impl Default for ShulkdsTitleState {
             focus_idx: 1,
             last_mode_tag: u8::MAX,
             pending_row_focus: None,
+            top_create_origin: None,
             hits: Vec::new(),
         }
     }
@@ -189,8 +193,15 @@ impl Game<'_> {
 
     fn sync_title_mode_tag(&mut self, tag: u8) {
         if self.shulkds_title.last_mode_tag != tag {
-            self.dismiss_soft_keyboard();
             self.shulkds_title.last_mode_tag = tag;
+            if detail_modal_requests_keyboard(
+                tag,
+                self.title.as_mut().is_some_and(|t| t.text_focused()),
+            ) {
+                self.request_field_soft_keyboard();
+            } else {
+                self.dismiss_soft_keyboard();
+            }
             self.shulkds_title.pending_row_focus = None;
             self.shulkds_title.drag_start_y = None;
             self.shulkds_title.drag_moved = false;
@@ -492,6 +503,7 @@ impl Game<'_> {
     // -------------------------------------------------------------------------
 
     pub(super) fn draw_shulkds_title_top(&mut self, batch: &mut HudBatch) {
+        self.shulkds_title.top_create_origin = None;
         let (w, h) = (batch.width, batch.height);
         let kind = self.current_title_kind();
         let show_top_bar = matches!(
@@ -605,10 +617,23 @@ impl Game<'_> {
 
         match kind {
             Some(BottomTitleKind::Main) => {
+                let is_dev = is_dev_build();
                 let hide_splash = self.settings.file.bool("hideSplashTexts");
                 let logo_cx = (w * 0.5).floor();
                 let logo_scale = ((w * 0.68) / 280.0).clamp(0.70, 1.08);
-                let logo_h = 280.0 * logo_scale * (215.0 / 1024.0);
+                let logo_h = 280.0
+                    * logo_scale
+                    * if is_dev
+                        && self
+                            .gui
+                            .atlas
+                            .sprites
+                            .contains_key("shulkds/logo_dualscreen_dev")
+                    {
+                        330.0 / 1024.0
+                    } else {
+                        215.0 / 1024.0
+                    };
                 let logo_y = (h * 0.10).floor().max(16.0);
                 if let Some(title) = self.title.as_ref() {
                     title.draw_logo_and_splash(
@@ -618,6 +643,7 @@ impl Game<'_> {
                         logo_y,
                         logo_scale,
                         hide_splash,
+                        is_dev,
                     );
                 }
 
@@ -627,7 +653,7 @@ impl Game<'_> {
                 if av_bot - av_top >= 52.0 {
                     let av_h = (av_bot - av_top).clamp(52.0, 118.0);
                     let av_w = (av_h * 0.85).clamp(52.0, 108.0);
-                    let av_x0 = ((w - av_w) * 0.5).floor();
+                    let av_x0 = (w - av_w) * 0.5;
                     let p_rect = [av_x0, av_top, av_x0 + av_w, av_top + av_h];
                     let model_sz = (av_h * 0.40).clamp(22.0, 44.0);
                     self.draw_title_player_in(batch, p_rect, model_sz, true);
@@ -858,6 +884,29 @@ impl Game<'_> {
                 );
             }
             Some(BottomTitleKind::Create) => {
+                if self.shulkds_osk_open() {
+                    batch.text_scaled(
+                        &self.gui.atlas,
+                        "HOME  >  SINGLEPLAYER  >  CREATE WORLD",
+                        8.0,
+                        5.0,
+                        0.85,
+                        TEXT_MUTED,
+                        true,
+                    );
+                    let panel_w = (w - 32.0).clamp(240.0, 340.0);
+                    let panel_h = (h - 28.0).clamp(168.0, 224.0);
+                    let cx = ((w - panel_w) * 0.5).floor();
+                    let cy = ((h - panel_h) * 0.5 + 4.0).floor();
+                    self.draw_stone_panel(batch, [cx, cy, panel_w, panel_h]);
+                    self.sync_title_mode_tag(2);
+                    self.shulkds_title.hits.clear();
+                    self.shulkds_title.scroll_rect = None;
+                    self.shulkds_title.max_scroll = 0.0;
+                    self.shulkds_title.top_create_origin = Some((cx, cy));
+                    self.draw_bottom_title_create(batch, cx, cy, panel_w, panel_h);
+                    return;
+                }
                 let Some(title) = self.title.as_ref() else {
                     return;
                 };
@@ -1256,10 +1305,14 @@ impl Game<'_> {
                 BottomTitleKind::DetailModal => 6,
             }
         };
-        self.sync_title_mode_tag(tag);
-        self.shulkds_title.hits.clear();
-        self.shulkds_title.scroll_rect = None;
-        self.shulkds_title.max_scroll = 0.0;
+        let osk_open = self.shulkds_osk_open();
+        let preserve_top_create_hits = osk_open && kind == BottomTitleKind::Create;
+        if !preserve_top_create_hits {
+            self.sync_title_mode_tag(tag);
+            self.shulkds_title.hits.clear();
+            self.shulkds_title.scroll_rect = None;
+            self.shulkds_title.max_scroll = 0.0;
+        }
 
         let (bx, by, bw, bh) = (rect.x, rect.y, rect.width, rect.height);
         let screen_w = batch.width;
@@ -1296,6 +1349,11 @@ impl Game<'_> {
 
         if let Some(upd) = update_modal {
             self.draw_bottom_title_update(batch, bx, by, bw, bh, &upd);
+            return;
+        }
+
+        if osk_open {
+            self.draw_shulkds_bottom_osk(batch, [bx, by, bw, bh]);
             return;
         }
 
@@ -1855,6 +1913,11 @@ impl Game<'_> {
         let ix = bx + pad;
         let iw = (bw - pad * 2.0).max(80.0);
 
+        let selection = self
+            .title
+            .as_mut()
+            .and_then(|t| t.focused_field_selection())
+            .map(|(c, _)| c);
         let (name, seed, creative, focus, options) = if let Some(title) = self.title.as_ref()
             && let Mode::Create {
                 name,
@@ -1951,15 +2014,14 @@ impl Game<'_> {
                     focusable: true,
                 });
                 self.draw_text_field_box(batch, name_rect, focus == 0);
-                let caret = if focus == 0
+                let show_name_caret = focus == 0
                     && self.shulkds_text_caret_shown()
-                    && (self.started.elapsed().as_millis() / 450) % 2 == 0
-                {
-                    "|"
-                } else {
-                    ""
-                };
-                let disp = format!("{name}{caret}");
+                    && (self.started.elapsed().as_millis() / 450) % 2 == 0;
+                let disp = format_text_with_caret(
+                    &name,
+                    (focus == 0).then_some(selection).flatten(),
+                    show_name_caret,
+                );
                 let (d_fit, ds) = self.fit_text_width(&disp, iw - 12.0, 0.95);
                 batch.text_scaled(
                     &self.gui.atlas,
@@ -2125,15 +2187,16 @@ impl Game<'_> {
                 });
                 self.draw_text_field_box(batch, seed_rect, focus == 1);
                 let caret_active = focus == 1 && self.shulkds_text_caret_shown();
-                let caret = if caret_active && (self.started.elapsed().as_millis() / 450) % 2 == 0 {
-                    "|"
-                } else {
-                    ""
-                };
+                let show_seed_caret =
+                    caret_active && (self.started.elapsed().as_millis() / 450) % 2 == 0;
                 let s_disp = if seed.is_empty() && !caret_active {
                     "Leave blank for random seed".to_owned()
                 } else {
-                    format!("{seed}{caret}")
+                    format_text_with_caret(
+                        &seed,
+                        (focus == 1).then_some(selection).flatten(),
+                        show_seed_caret,
+                    )
                 };
                 let s_col = if seed.is_empty() && !caret_active {
                     TEXT_MUTED
@@ -2673,8 +2736,10 @@ impl Game<'_> {
         let pad = 12.0;
         let ix = bx + pad;
         let iw = (bw - pad * 2.0).max(80.0);
+        let text_focused = self.title.as_mut().is_some_and(|t| t.text_focused());
         let ch = 64.0;
-        let cy = by + (bh - ch - 34.0) * 0.5;
+        let footer_reserve = if text_focused { 56.0 } else { 34.0 };
+        let cy = by + (bh - ch - footer_reserve) * 0.5;
         self.draw_stone_panel(batch, [ix, cy, iw, ch]);
         let nw = HudBatch::text_width(&self.gui.atlas, name);
         batch.text(
@@ -2696,6 +2761,19 @@ impl Game<'_> {
             TEXT_MUTED,
             true,
         );
+        if text_focused {
+            self.draw_title_pill_btn(
+                batch,
+                bx,
+                by,
+                [ix, by + bh - 50.0, iw, 18.0],
+                "Open Keyboard",
+                Some(ACCENT_GREEN),
+                true,
+                false,
+                HitAct::ModalOpenKeyboard,
+            );
+        }
         self.draw_title_pill_btn(
             batch,
             bx,
@@ -3022,10 +3100,38 @@ impl Game<'_> {
                     title.escape();
                 }
             }
+            HitAct::ModalOpenKeyboard => {
+                self.request_field_soft_keyboard();
+            }
             HitAct::UpdateAction(idx) => {
                 self.shulkds_update_act(idx as usize);
             }
         }
+    }
+
+    pub(super) fn handle_top_create_click(&mut self, cursor: (f32, f32)) -> bool {
+        let Some((ox, oy)) = self.shulkds_title.top_create_origin else {
+            return false;
+        };
+        let lx = cursor.0 - ox;
+        let ly = cursor.1 - oy;
+        let hit = self
+            .shulkds_title
+            .hits
+            .iter()
+            .rev()
+            .find(|h| {
+                let [hx, hy, hw, hh] = h.rect;
+                lx >= hx && ly >= hy && lx < hx + hw && ly < hy + hh
+            })
+            .cloned();
+        let Some(hit) = hit else {
+            return false;
+        };
+        if hit.enabled {
+            self.execute_shulkds_title_hit(hit.act);
+        }
+        true
     }
 
     fn draw_bottom_title_update(
@@ -3346,4 +3452,63 @@ impl Game<'_> {
             _ => Ok(false),
         }
     }
+}
+
+fn format_text_with_caret(text: &str, cursor: Option<usize>, show_caret: bool) -> String {
+    if !show_caret {
+        return text.to_owned();
+    }
+    let char_len = text.chars().count();
+    let idx = cursor.unwrap_or(char_len).min(char_len);
+    let byte_idx = text.char_indices().nth(idx).map_or(text.len(), |(b, _)| b);
+    let mut out = String::with_capacity(text.len() + 1);
+    out.push_str(&text[..byte_idx]);
+    out.push('|');
+    out.push_str(&text[byte_idx..]);
+    out
+}
+
+fn detail_modal_requests_keyboard(tag: u8, text_focused: bool) -> bool {
+    tag == 6 && text_focused
+}
+
+#[cfg(target_os = "android")]
+fn is_dev_build() -> bool {
+    crate::android::package_id()
+        .as_deref()
+        .is_some_and(|id| id.ends_with(".dev"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{detail_modal_requests_keyboard, format_text_with_caret};
+
+    #[test]
+    fn detail_modal_preserves_keyboard_only_with_focused_field() {
+        assert!(detail_modal_requests_keyboard(6, true));
+        assert!(!detail_modal_requests_keyboard(6, false));
+        assert!(!detail_modal_requests_keyboard(1, true));
+    }
+
+    #[test]
+    fn caret_inserts_at_cursor_character_index() {
+        assert_eq!(
+            format_text_with_caret("New World", Some(3), true),
+            "New| World"
+        );
+        assert_eq!(
+            format_text_with_caret("New World", None, true),
+            "New World|"
+        );
+        assert_eq!(
+            format_text_with_caret("New World", Some(3), false),
+            "New World"
+        );
+        assert_eq!(format_text_with_caret("über", Some(2), true), "üb|er");
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+fn is_dev_build() -> bool {
+    false
 }

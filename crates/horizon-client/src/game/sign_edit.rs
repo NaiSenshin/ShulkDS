@@ -24,7 +24,7 @@ pub(super) struct SignEditor {
     pub front: bool,
     pub line: usize,
     /// The line being edited (`AbstractSignEditScreen`'s text field).
-    edit: EditBox,
+    pub(in crate::game) edit: EditBox,
     /// `AbstractSignEditScreen.messages`: the side's lines as edited, sent
     /// when the editor closes, even if the sign is gone by then.
     lines: [String; 4],

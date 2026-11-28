@@ -655,12 +655,15 @@ public class StarlingActivity extends NativeActivity {
         runOnUiThread(new Runnable() {
             @Override
             public void run() {
-                if (secondaryDisplay != null && secondaryDisplay.showTextMirror(
-                        text, cursor, anchor, maxLength, flags, generation)) {
-                    if (mirror != null) {
-                        mirror.hide();
-                    }
-                    return;
+                if (secondaryDisplay != null) {
+                    secondaryDisplay.hideKeyboard();
+                }
+                android.view.View decor = getWindow().getDecorView();
+                decor.setFocusable(false);
+                decor.setFocusableInTouchMode(false);
+                if (decor instanceof android.view.ViewGroup) {
+                    ((android.view.ViewGroup) decor).setDescendantFocusability(
+                            android.view.ViewGroup.FOCUS_AFTER_DESCENDANTS);
                 }
                 if (mirror == null) {
                     mirror = new TextMirror(StarlingActivity.this);
@@ -684,10 +687,6 @@ public class StarlingActivity extends NativeActivity {
         runOnUiThread(new Runnable() {
             @Override
             public void run() {
-                if (secondaryDisplay != null && secondaryDisplay.updateTextMirror(
-                        text, cursor, anchor, maxLength, flags, generation)) {
-                    return;
-                }
                 if (mirror != null) {
                     mirror.update(text, cursor, anchor, maxLength, flags, generation);
                 }
@@ -713,8 +712,6 @@ public class StarlingActivity extends NativeActivity {
                 if (keyboard != null && token != null) {
                     keyboard.hideSoftInputFromWindow(token, 0);
                 }
-                game.setFocusableInTouchMode(true);
-                game.requestFocus();
             }
         });
     }

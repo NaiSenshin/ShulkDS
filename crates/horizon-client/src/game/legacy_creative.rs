@@ -726,13 +726,20 @@ impl Game<'_> {
         if count == 0 {
             return;
         }
-        self.dismiss_soft_keyboard();
         let cur = self.legacy_creative.tab.min(count - 1);
         self.legacy_creative.tab = if next {
             (cur + 1) % count
         } else {
             (cur + count - 1) % count
         };
+        if creative_tabs()
+            .get(self.legacy_creative.tab)
+            .is_some_and(|t| t.id == "legacy:search")
+        {
+            self.request_field_soft_keyboard();
+        } else {
+            self.dismiss_soft_keyboard();
+        }
         self.inv_drag = None;
         self.last_inv_click = None;
         self.audio.play_button_click();

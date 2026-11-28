@@ -123,6 +123,8 @@ pub(super) struct Touch {
     focused_field: Option<[f32; 4]>,
     /// Reissue an explicit show request: floating IMEs can hide without changing their height.
     pub(super) keyboard_request: bool,
+    /// A click/tap handler on the current touch event explicitly requested the soft keyboard.
+    pub(super) tap_requested_keyboard: bool,
     /// The keyboard has shown since it was asked for: its height falling to 0 then means the
     /// player put it away (the back key), which the game is not told otherwise.
     ime_seen: bool,
@@ -787,6 +789,7 @@ impl Game<'_> {
         }
         if t.phase == TouchPhase::Started {
             self.touch.tap_from = Some(p);
+            self.touch.tap_requested_keyboard = false;
         }
         // The chat bar: a tap is its key, and the finger stays the bar's until it lifts.
         if t.phase == TouchPhase::Started
@@ -1028,6 +1031,29 @@ impl Game<'_> {
                 self.touch.ime_seen = false;
             }
         }
+        if self.shulkds.config.enabled {
+            if context.is_some() && self.touch.wanted {
+                if self.pad.menu.osk.is_none() {
+                    self.pad.menu.osk = Some(horizon_client::osk::Keyboard::default());
+                    self.pad.menu.osk_dismissed = false;
+                }
+            } else {
+                self.touch.wanted = false;
+                self.pad.menu.osk = None;
+            }
+            #[cfg(target_os = "android")]
+            if self.window.is_some() {
+                self.touch.keyboard = self.android_keyboard(false);
+            }
+            #[cfg(not(target_os = "android"))]
+            if self.touch.keyboard
+                && let Some(window) = &self.window
+            {
+                window.set_ime_allowed(false);
+                self.touch.keyboard = false;
+            }
+            return;
+        }
         #[cfg(target_os = "android")]
         if self.touch.keyboard {
             if crate::android::ime_height() > 0 {
@@ -1038,9 +1064,15 @@ impl Game<'_> {
                 self.touch.ime_seen = false;
             }
         }
+        let window_ready = android_ime_window_ready(
+            self.focused,
+            cfg!(target_os = "android"),
+            self.lid_sleeping,
+            self.renderer.as_ref().is_some_and(|r| r.detached),
+        );
         let keyboard = (self.touch_shown() || self.shulkds.config.enabled)
             && self.touch.wanted
-            && self.focused;
+            && window_ready;
         // On Android the keyboard's editor shows it (text_mirror.rs).
         #[cfg(target_os = "android")]
         let keyboard = if self.window.is_some() {
@@ -1066,6 +1098,9 @@ impl Game<'_> {
         if t.phase != TouchPhase::Ended {
             return;
         }
+        if consume_explicit_tap_keyboard_request(&mut self.touch) {
+            return;
+        }
         let Some(from) = self.touch.tap_from.take() else {
             return;
         };
@@ -1074,13 +1109,18 @@ impl Game<'_> {
         if (p[0] - from[0]).hypot(p[1] - from[1]) >= slop {
             return;
         }
+        let batch = self
+            .gui_scale()
+            .unwrap_or_else(|| HudBatch::new(self.touch_size()));
+        let gui = if self.shulkds.config.enabled {
+            self.shulkds_top_cursor_from_physical(f64::from(p[0]), f64::from(p[1]))
+        } else {
+            (p[0] / batch.scale, p[1] / batch.scale)
+        };
         let Some(context) = self.text_context() else {
-            let batch = HudBatch::new(self.touch_size());
-            self.touch.field_tap = Some([p[0] / batch.scale, p[1] / batch.scale]);
+            self.touch.field_tap = Some([gui.0, gui.1]);
             return;
         };
-        let batch = HudBatch::new(self.touch_size());
-        let gui = (p[0] / batch.scale, p[1] / batch.scale);
         self.touch.field_tap = Some([gui.0, gui.1]);
         let cursor = std::mem::replace(&mut self.cursor, gui);
         let on = self.on_text_field();
@@ -1125,14 +1165,26 @@ impl Game<'_> {
         self.touch.context = self.text_context().or(Some("manual"));
         self.touch.wanted = true;
         self.touch.keyboard_request = true;
+        self.touch.tap_requested_keyboard = true;
         self.touch.ime_seen = false;
+        if self.shulkds.config.enabled {
+            self.pad.menu.osk_dismissed = false;
+            if self.pad.menu.osk.is_none() {
+                self.pad.menu.osk = Some(horizon_client::osk::Keyboard::default());
+            }
+            return;
+        }
         if self.window.is_some() {
             self.touch.keyboard = self.android_keyboard(true);
         }
     }
 
+    pub(in crate::game) fn shulkds_osk_open(&self) -> bool {
+        self.shulkds.config.enabled && (self.pad.menu.osk.is_some() || self.touch.wanted)
+    }
+
     pub(in crate::game) fn shulkds_text_caret_shown(&self) -> bool {
-        !cfg!(target_os = "android") || self.touch.wanted
+        !self.shulkds.config.enabled || self.shulkds_osk_open()
     }
 
     pub(in crate::game) fn soft_keyboard_open(&self) -> bool {
@@ -1151,8 +1203,28 @@ impl Game<'_> {
     }
 
     pub(in crate::game) fn request_field_soft_keyboard(&mut self) {
+        if self.shulkds.config.enabled {
+            self.touch.context = self.text_context().or(Some("manual"));
+            self.touch.wanted = true;
+            self.touch.keyboard_request = true;
+            self.touch.tap_requested_keyboard = true;
+            self.touch.ime_seen = false;
+            self.pad.menu.osk_dismissed = false;
+            if self.pad.menu.osk.is_none() {
+                self.pad.menu.osk = Some(horizon_client::osk::Keyboard::default());
+            }
+            return;
+        }
         #[cfg(target_os = "android")]
         self.touch_request_keyboard();
+        #[cfg(not(target_os = "android"))]
+        {
+            self.touch.context = self.text_context().or(Some("manual"));
+            self.touch.wanted = true;
+            self.touch.keyboard_request = true;
+            self.touch.tap_requested_keyboard = true;
+            self.touch.ime_seen = false;
+        }
     }
 
     /// Dismiss any open Android IME / TextMirror or controller OSK. Returns true if one was open.
@@ -1293,7 +1365,9 @@ impl Game<'_> {
     /// The text field's box in GUI pixels, a little larger for a finger, on the screens that
     /// draw one at a known place (vanilla's layouts).
     fn text_field_rect(&self, context: &str) -> Option<[f32; 4]> {
-        let batch = HudBatch::new(self.touch_size());
+        let batch = self
+            .gui_scale()
+            .unwrap_or_else(|| HudBatch::new(self.touch_size()));
         let w = batch.width;
         match context {
             // SignEditScreen and HangingSignEditScreen's board, around (w / 2, 90..125).
@@ -1845,7 +1919,7 @@ impl Game<'_> {
 
     /// With the chat open over the on-screen keyboard, the HUD moves up above it.
     pub(super) fn lift_over_keyboard(&self, batch: &mut HudBatch) {
-        if self.shulkds.config.enabled && self.secondary_compositor.is_some() {
+        if self.shulkds.config.enabled {
             return;
         }
         let height = self.keyboard_height();
@@ -2186,9 +2260,30 @@ impl Game<'_> {
     }
 }
 
+fn consume_explicit_tap_keyboard_request(touch: &mut Touch) -> bool {
+    if std::mem::take(&mut touch.tap_requested_keyboard) {
+        touch.tap_from = None;
+        touch.wanted = true;
+        return true;
+    }
+    false
+}
+
+fn android_ime_window_ready(
+    focused: bool,
+    android: bool,
+    lid_sleeping: bool,
+    renderer_detached: bool,
+) -> bool {
+    focused || (android && !lid_sleeping && !renderer_detached)
+}
+
 #[cfg(test)]
 mod shulkds_touch_tests {
-    use super::{should_suppress_mobile_touch_hud, shulkds_emulated_bottom_claims_touch};
+    use super::{
+        Touch, android_ime_window_ready, consume_explicit_tap_keyboard_request,
+        should_suppress_mobile_touch_hud, shulkds_emulated_bottom_claims_touch,
+    };
 
     #[test]
     fn mobile_touch_hud_suppressed_when_shulkds_enabled() {
@@ -2217,5 +2312,30 @@ mod shulkds_touch_tests {
         assert!(!shulkds_emulated_bottom_claims_touch(
             false, bottom, 400.0, 700.0, true
         ));
+    }
+
+    #[test]
+    fn explicit_tap_request_keeps_keyboard_wanted_after_tap() {
+        let mut touch = Touch {
+            tap_from: Some([120.0, 48.0]),
+            tap_requested_keyboard: true,
+            wanted: false,
+            ..Touch::default()
+        };
+        assert!(consume_explicit_tap_keyboard_request(&mut touch));
+        assert!(touch.wanted);
+        assert!(touch.tap_from.is_none());
+        assert!(!touch.tap_requested_keyboard);
+        // Subsequent tap without explicit request falls back to normal hit-test handling.
+        assert!(!consume_explicit_tap_keyboard_request(&mut touch));
+    }
+
+    #[test]
+    fn android_ime_tolerates_transient_focus_flicker_while_active() {
+        assert!(android_ime_window_ready(true, false, false, false));
+        assert!(!android_ime_window_ready(false, false, false, false));
+        assert!(android_ime_window_ready(false, true, false, false));
+        assert!(!android_ime_window_ready(false, true, true, false));
+        assert!(!android_ime_window_ready(false, true, false, true));
     }
 }

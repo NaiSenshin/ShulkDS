@@ -358,6 +358,9 @@ public final class SecondaryDisplay {
         }
 
         void hideTextMirror(boolean notifyRust) {
+            if (!imeActive) {
+                return;
+            }
             boolean wasActive = imeActive;
             imeActive = false;
             if (mirror != null) {
@@ -395,8 +398,6 @@ public final class SecondaryDisplay {
                         if (imm != null && decor.getWindowToken() != null) {
                             imm.hideSoftInputFromWindow(decor.getWindowToken(), 0);
                         }
-                        decor.setFocusableInTouchMode(true);
-                        decor.requestFocus();
                     }
                 });
             }
