@@ -86,10 +86,4 @@ Original Horizon, Starling, and ShulkDS code stays MIT-licensed, while the combi
 
 ## Community & Support
 
-Join the [ShulkDS Discord](https://shulk.sensh.in/discord) for updates, handheld tips, and bug reports. If you enjoy ShulkDS on your handheld and want to support ongoing dual-screen updates and fixes, you can also buy me a coffee on Ko-fi. ShulkDS will always stay free and open-source.
-
-<p align="center">
-  <a href="https://shulk.sensh.in/discord"><img src="packaging/badges/discord_button.svg" height="36" alt="Join ShulkDS Discord"></a>
-  &nbsp;&nbsp;
-  <a href="https://ko-fi.com/itssenshin"><img src="https://ko-fi.com/img/githubbutton_sm.svg" height="36" alt="Support me on Ko-fi"></a>
-</p>
+Join the [ShulkDS Discord](https://shulk.sensh.in/discord) for updates, handheld tips, and bug reports. If you enjoy ShulkDS on your handheld and want to support ongoing dual-screen updates and fixes, you can also buy me a coffee on [Ko-fi](https://ko-fi.com/itssenshin). ShulkDS will always stay free and open-source.
