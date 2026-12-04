@@ -17018,55 +17018,61 @@ impl Game<'_> {
             return Ok(());
         }
         match key {
-            KeyCode::Escape => match self.screen {
-                Screen::Options => self.options_key(KeyCode::Escape, None)?,
-                Screen::Playing
-                    if self.shulkds.config.enabled && self.shulkds.dashboard.container_open =>
-                {
-                    self.close_container();
+            KeyCode::Escape => {
+                #[cfg(target_os = "android")]
+                if self.catalog_back() {
+                    return Ok(());
                 }
-                Screen::Playing => {
-                    self.pause_focus = None;
-                    self.screen = Screen::Paused;
-                    self.pause_menu = true;
-                    self.capture(false);
-                }
-                Screen::Creative => {
-                    self.pad_clear_focus();
-                    self.reset_inventory_clicks();
-                    self.carried = None;
-                    self.screen = Screen::Playing;
-                    self.capture(true);
-                }
-                Screen::Paused | Screen::Inventory => {
-                    self.close_container();
-                    self.pause_focus = None;
-                    self.screen = Screen::Playing;
-                    self.pause_menu = true;
-                    self.capture(true);
-                }
-                Screen::GameModeSwitcher => self.close_gamemode_switcher(false),
-                Screen::Dead => {
-                    if self.ui.death_confirm.is_some() {
-                        self.death_confirm_answer(false)?;
+                match self.screen {
+                    Screen::Options => self.options_key(KeyCode::Escape, None)?,
+                    Screen::Playing
+                        if self.shulkds.config.enabled && self.shulkds.dashboard.container_open =>
+                    {
+                        self.close_container();
                     }
+                    Screen::Playing => {
+                        self.pause_focus = None;
+                        self.screen = Screen::Paused;
+                        self.pause_menu = true;
+                        self.capture(false);
+                    }
+                    Screen::Creative => {
+                        self.pad_clear_focus();
+                        self.reset_inventory_clicks();
+                        self.carried = None;
+                        self.screen = Screen::Playing;
+                        self.capture(true);
+                    }
+                    Screen::Paused | Screen::Inventory => {
+                        self.close_container();
+                        self.pause_focus = None;
+                        self.screen = Screen::Playing;
+                        self.pause_menu = true;
+                        self.capture(true);
+                    }
+                    Screen::GameModeSwitcher => self.close_gamemode_switcher(false),
+                    Screen::Dead => {
+                        if self.ui.death_confirm.is_some() {
+                            self.death_confirm_answer(false)?;
+                        }
+                    }
+                    Screen::Stats | Screen::Friends => self.screen = Screen::Paused,
+                    Screen::Social => self.close_social(),
+                    Screen::ServerLinks => self.screen = Screen::Paused,
+                    // ConfirmScreen.keyPressed: Escape answers no; both return to
+                    // the Server Links screen they came from.
+                    Screen::ConfirmLink => self.screen = self.confirm_link_back(),
+                    Screen::DialogWarning => self.screen = Screen::ServerLinks,
+                    Screen::Advancements => self.close_advancements(),
+                    Screen::WorldOptions => self.world_options_escape(),
+                    Screen::CommandBlock => self.close_command_block(),
+                    Screen::BlockEditor => self.close_block_editor(),
+                    Screen::Chat => self.close_chat(chat::ChatExit::Intentional),
+                    Screen::Win => self.close_win_screen()?,
+                    Screen::DebugOptions => self.close_debug_options(),
+                    Screen::Mod => self.close_mod_screen(),
                 }
-                Screen::Stats | Screen::Friends => self.screen = Screen::Paused,
-                Screen::Social => self.close_social(),
-                Screen::ServerLinks => self.screen = Screen::Paused,
-                // ConfirmScreen.keyPressed: Escape answers no; both return to
-                // the Server Links screen they came from.
-                Screen::ConfirmLink => self.screen = self.confirm_link_back(),
-                Screen::DialogWarning => self.screen = Screen::ServerLinks,
-                Screen::Advancements => self.close_advancements(),
-                Screen::WorldOptions => self.world_options_escape(),
-                Screen::CommandBlock => self.close_command_block(),
-                Screen::BlockEditor => self.close_block_editor(),
-                Screen::Chat => self.close_chat(chat::ChatExit::Intentional),
-                Screen::Win => self.close_win_screen()?,
-                Screen::DebugOptions => self.close_debug_options(),
-                Screen::Mod => self.close_mod_screen(),
-            },
+            }
             // `checkHotbarKeyPressed`: the keys the controls bind to the off
             // hand and the hotbar slots, so a rebound key swaps instead of
             // reaching the screen. The list below keeps Q and the defaults.

@@ -10,7 +10,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 /// Hosts images may come from.
-const HOSTS: [&str; 7] = [
+const HOSTS: [&str; 8] = [
     "https://cdn.modrinth.com/",
     // Fabric's and Forge's own icons, for instances that play them (no published logo licence:
     // drawn from their sites, never shipped).
@@ -18,8 +18,9 @@ const HOSTS: [&str; 7] = [
     "https://files.minecraftforge.net/static/images/",
     "https://media.forgecdn.net/",
     "https://edge.forgecdn.net/",
-    // Horizon's registry's icons (its GitHub Pages), and the mirror kept at the address it had
-    // before the repositories moved to the horizon-rust organization.
+    // Horizon's registry's icons (its CDN mirror, GitHub Pages), and the mirror kept at the
+    // address it had before the repositories moved to the horizon-rust organization.
+    "https://dl.playhorizon.dev/mods/",
     "https://horizon-rust.github.io/horizon-mods/",
     "https://ludovic111.github.io/horizon-mods/",
 ];

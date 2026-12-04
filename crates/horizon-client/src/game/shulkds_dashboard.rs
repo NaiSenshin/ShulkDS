@@ -59,18 +59,32 @@ struct Bottom3dsLayout {
 }
 
 impl Bottom3dsLayout {
-    fn compute(bx: f32, by: f32, bw: f32, bh: f32, hotbar_pos: HotbarPosition) -> Self {
+    fn compute(
+        bx: f32,
+        by: f32,
+        bw: f32,
+        bh: f32,
+        hotbar_pos: HotbarPosition,
+        has_offhand: bool,
+    ) -> Self {
         let tab_h = 24.0;
         let show_hotbar = hotbar_pos != HotbarPosition::TopScreenClassic;
 
-        let hotbar_scale = ((bw - 88.0) / 182.0).clamp(0.68, 1.25);
+        let hotbar_scale = ((bw - 116.0) / 182.0).clamp(0.68, 1.10);
         let hotbar_w = (182.0 * hotbar_scale).round();
         let hotbar_h = if show_hotbar {
             (22.0 * hotbar_scale).round()
         } else {
             0.0
         };
-        let hotbar_x = bx + ((bw - hotbar_w) / 2.0).floor();
+        let offhand_w = if show_hotbar && has_offhand {
+            (29.0 * hotbar_scale).round()
+        } else {
+            0.0
+        };
+        let offhand_nudge = if show_hotbar && has_offhand { 2.0 } else { 0.0 };
+        let hotbar_x =
+            bx + ((bw - (hotbar_w + offhand_w)) / 2.0).floor() - offhand_nudge + offhand_w;
 
         let content_x = bx + 3.0;
         let content_w = (bw - 6.0).max(40.0);
@@ -119,6 +133,20 @@ impl Bottom3dsLayout {
             hotbar_h,
             hotbar_scale,
         }
+    }
+
+    /// Bounding box of the vanilla `hotbar_offhand_left` sprite and its clickable slot rect.
+    fn offhand_rects(&self) -> ([f32; 4], [f32; 4]) {
+        let s = self.hotbar_scale;
+        let sprite_w = (29.0 * s).round();
+        let sprite_h = (24.0 * s).round();
+        let sprite_x = self.hotbar_x - sprite_w;
+        let sprite_y = self.hotbar_y - (1.0 * s).round();
+        let slot_w = (22.0 * s).round();
+        (
+            [sprite_x, sprite_y, sprite_w, sprite_h],
+            [sprite_x, self.hotbar_y, slot_w, self.hotbar_h],
+        )
     }
 
     /// X origin and width of top tab `idx`, spanning `content_x..content_x + content_w`
@@ -874,7 +902,14 @@ impl Game<'_> {
     }
 
     fn bottom_3ds_layout(&self, bx: f32, by: f32, bw: f32, bh: f32) -> Bottom3dsLayout {
-        Bottom3dsLayout::compute(bx, by, bw, bh, self.settings.extras.shulkds_hotbar)
+        Bottom3dsLayout::compute(
+            bx,
+            by,
+            bw,
+            bh,
+            self.settings.extras.shulkds_hotbar,
+            self.offhand.is_some(),
+        )
     }
 
     pub(super) fn should_auto_return_bottom_carried(
@@ -907,6 +942,7 @@ impl Game<'_> {
         ) {
             self.return_shulkds_carried_to_inventory();
         }
+        self.tick_shulkds_minimap_hold();
         self.shulkds.dashboard.focus_rects.clear();
         self.shulkds.dashboard.focus_slots.clear();
         self.shulkds.dashboard.focus_buttons.clear();
@@ -1158,6 +1194,7 @@ impl Game<'_> {
 
         // 8. When paused on top, darken bottom screen, block touches, and overlay PAUSED
         if self.is_shulkds_paused() {
+            self.tick_shulkds_minimap_hold();
             self.shulkds.dashboard.focus_rects.clear();
             self.shulkds.dashboard.focus_slots.clear();
             self.shulkds.dashboard.focus_buttons.clear();
@@ -1246,6 +1283,135 @@ impl Game<'_> {
                 u32::MAX,
             );
         }
+
+        // Offhand slot next to the left side of the hotbar when holding an offhand item
+        if let Some(offhand_stack) = self.offhand.clone() {
+            let ([sprite_x, sprite_y, sprite_w, sprite_h], [slot_x, slot_y, slot_w, slot_h]) =
+                lay.offhand_rects();
+            if self
+                .gui
+                .atlas
+                .sprites
+                .contains_key("gui/sprites/hud/hotbar_offhand_left")
+            {
+                batch.sprite_scaled(
+                    &self.gui.atlas,
+                    "gui/sprites/hud/hotbar_offhand_left",
+                    sprite_x,
+                    sprite_y,
+                    sprite_w,
+                    sprite_h,
+                    u32::MAX,
+                );
+            } else {
+                self.draw_3ds_panel(batch, slot_x, slot_y, slot_w, slot_h);
+            }
+            let sx = sprite_x + 1.0 * s;
+            let sy = lay.hotbar_y + 1.0 * s;
+            let slot_sz = 20.0 * s;
+            let ix = sx + (slot_sz - item_sz) * 0.5;
+            let iy = sy + (slot_sz - item_sz) * 0.5;
+            self.draw_touch_slot_item(batch, 504, &offhand_stack, ix, iy, item_sz);
+        }
+    }
+
+    fn draw_disabled_treasure_map(
+        &self,
+        batch: &mut HudBatch,
+        x: f32,
+        y: f32,
+        size: f32,
+        cx: f32,
+        cy: f32,
+    ) {
+        let a = &self.gui.atlas;
+        // Desaturated weathered slate-parchment backdrop
+        batch.fill(a, x, y, size, size, rgba(54, 54, 58, 255));
+        batch.fill(a, x + 2.0, y + 2.0, size - 4.0, 1.0, rgba(76, 76, 82, 190));
+        batch.fill(
+            a,
+            x + 2.0,
+            y + size - 3.0,
+            size - 4.0,
+            1.0,
+            rgba(76, 76, 82, 190),
+        );
+        batch.fill(a, x + 2.0, y + 2.0, 1.0, size - 4.0, rgba(76, 76, 82, 190));
+        batch.fill(
+            a,
+            x + size - 3.0,
+            y + 2.0,
+            1.0,
+            size - 4.0,
+            rgba(76, 76, 82, 190),
+        );
+
+        // Faint 4x4 chart grid
+        for i in 1..4 {
+            let offset = (size * (i as f32 / 4.0)).round();
+            batch.fill(
+                a,
+                x + offset,
+                y + 3.0,
+                1.0,
+                size - 6.0,
+                rgba(68, 68, 74, 130),
+            );
+            batch.fill(
+                a,
+                x + 3.0,
+                y + offset,
+                size - 6.0,
+                1.0,
+                rgba(68, 68, 74, 130),
+            );
+        }
+
+        // Muted cardinal markers
+        let muted = rgba(132, 132, 140, 220);
+        batch.text(a, "N", cx - 3.0, y + 3.0, muted, true);
+        batch.text(a, "S", cx - 3.0, y + size - 11.0, muted, true);
+        batch.text(a, "W", x + 3.0, cy - 4.0, muted, true);
+        batch.text(a, "E", x + size - 9.0, cy - 4.0, muted, true);
+
+        let hint = "HOLD 5s";
+        let hw = HudBatch::text_width(a, hint) * 0.75;
+        batch.text_scaled(
+            a,
+            hint,
+            (cx - hw * 0.5).round(),
+            y + size - 19.0,
+            0.75,
+            rgba(136, 136, 144, 195),
+            true,
+        );
+    }
+
+    fn tick_shulkds_minimap_hold(&mut self) {
+        let Some(started) = self.shulkds.dashboard.map_hold_started else {
+            return;
+        };
+        if !self.shulkds.dashboard.pointer_down
+            || self.shulkds.dashboard.active_tab != DashboardTab::Minimap
+        {
+            self.shulkds.dashboard.map_hold_started = None;
+            return;
+        }
+        if started.elapsed() >= std::time::Duration::from_secs(5)
+            && !self.shulkds.dashboard.map_hold_toggled
+        {
+            self.shulkds.dashboard.minimap_disabled = !self.shulkds.dashboard.minimap_disabled;
+            self.shulkds.dashboard.map_hold_toggled = true;
+            self.shulkds.dashboard.map_hold_started = None;
+            self.audio.play_ui_focus();
+            self.shulkds
+                .dashboard
+                .set_status(if self.shulkds.dashboard.minimap_disabled {
+                    "Minimap Hidden"
+                } else {
+                    "Minimap Enabled"
+                });
+        }
     }
 
     fn map_tab_metrics(x: f32, y: f32, w: f32, h: f32) -> (f32, f32, f32, f32, f32) {
@@ -1271,7 +1437,10 @@ impl Game<'_> {
             1.0
         };
         let usable = (rh - 7.0 * gap).max(48.0);
-        let row_h = (usable / 8.75).floor().clamp(6.0, 20.0);
+        let row_h = (usable / 8.75)
+            .floor()
+            .min(((usable - 20.0) / 7.0).floor())
+            .clamp(6.0, 20.0);
         let biome_h = (usable - 7.0 * row_h).max(row_h);
 
         let clock_y = ry0;
@@ -1356,6 +1525,11 @@ impl Game<'_> {
             map_size + 4.0,
             map_size + 4.0,
         );
+        let map_tint = if self.shulkds.dashboard.minimap_disabled {
+            rgba(165, 162, 158, 255)
+        } else {
+            u32::MAX
+        };
         if self.gui.atlas.sprites.contains_key("map/map_background") {
             batch.sprite_scaled(
                 &self.gui.atlas,
@@ -1364,7 +1538,7 @@ impl Game<'_> {
                 map_y,
                 map_size,
                 map_size,
-                u32::MAX,
+                map_tint,
             );
         } else {
             batch.fill(
@@ -1373,93 +1547,136 @@ impl Game<'_> {
                 map_y,
                 map_size,
                 map_size,
-                rgba(212, 190, 146, 255),
+                if self.shulkds.dashboard.minimap_disabled {
+                    rgba(136, 132, 126, 255)
+                } else {
+                    rgba(212, 190, 146, 255)
+                },
             );
         }
 
         let pad = (map_size * 0.06).max(4.0);
         let inner = map_size - pad * 2.0;
+        let inner_x = map_x + pad;
+        let inner_y = map_y + pad;
         batch.fill(
             &self.gui.atlas,
-            map_x + pad - 1.0,
-            map_y + pad - 1.0,
+            inner_x - 1.0,
+            inner_y - 1.0,
             inner + 2.0,
             inner + 2.0,
             rgba(30, 28, 24, 255),
         );
-        if self.gui.atlas.sprites.contains_key(MINIMAP_SPRITE) {
-            batch.sprite_scaled(
-                &self.gui.atlas,
-                MINIMAP_SPRITE,
-                map_x + pad,
-                map_y + pad,
-                inner,
-                inner,
-                u32::MAX,
-            );
-        } else {
-            batch.fill(
-                &self.gui.atlas,
-                map_x + pad,
-                map_y + pad,
-                inner,
-                inner,
-                rgba(64, 92, 64, 255),
-            );
-        }
-
         let cx = map_x + map_size / 2.0;
         let cy = map_y + map_size / 2.0;
-        batch.text(
-            &self.gui.atlas,
-            "N",
-            cx - 3.0,
-            map_y + pad + 2.0,
-            TEXT_WHITE,
-            true,
-        );
-        batch.text(
-            &self.gui.atlas,
-            "S",
-            cx - 3.0,
-            map_y + map_size - pad - 10.0,
-            TEXT_WHITE,
-            true,
-        );
-        batch.text(
-            &self.gui.atlas,
-            "W",
-            map_x + pad + 2.0,
-            cy - 4.0,
-            TEXT_WHITE,
-            true,
-        );
-        batch.text(
-            &self.gui.atlas,
-            "E",
-            map_x + map_size - pad - 8.0,
-            cy - 4.0,
-            TEXT_WHITE,
-            true,
-        );
 
-        if let Some(r) = self
-            .gui
-            .atlas
-            .sprites
-            .get("map/decorations/player")
-            .copied()
-        {
-            let arrow = 180.0 + self.yaw;
-            let (sin_a, cos_a) = (arrow + 180.0).to_radians().sin_cos();
-            let pt =
-                |dx: f32, dy: f32| [cx + dx * cos_a - dy * sin_a, cy + dx * sin_a + dy * cos_a];
-            let hs = 4.5;
-            batch.quad(
-                [pt(-hs, hs), pt(hs, hs), pt(hs, -hs), pt(-hs, -hs)],
-                [[r.u0, r.v0], [r.u1, r.v0], [r.u1, r.v1], [r.u0, r.v1]],
-                u32::MAX,
+        if self.shulkds.dashboard.minimap_disabled {
+            self.draw_disabled_treasure_map(batch, inner_x, inner_y, inner, cx, cy);
+        } else {
+            if self.gui.atlas.sprites.contains_key(MINIMAP_SPRITE) {
+                batch.sprite_scaled(
+                    &self.gui.atlas,
+                    MINIMAP_SPRITE,
+                    inner_x,
+                    inner_y,
+                    inner,
+                    inner,
+                    u32::MAX,
+                );
+            } else {
+                batch.fill(
+                    &self.gui.atlas,
+                    inner_x,
+                    inner_y,
+                    inner,
+                    inner,
+                    rgba(64, 92, 64, 255),
+                );
+            }
+
+            batch.text(
+                &self.gui.atlas,
+                "N",
+                cx - 3.0,
+                inner_y + 2.0,
+                TEXT_WHITE,
+                true,
             );
+            batch.text(
+                &self.gui.atlas,
+                "S",
+                cx - 3.0,
+                map_y + map_size - pad - 10.0,
+                TEXT_WHITE,
+                true,
+            );
+            batch.text(
+                &self.gui.atlas,
+                "W",
+                inner_x + 2.0,
+                cy - 4.0,
+                TEXT_WHITE,
+                true,
+            );
+            batch.text(
+                &self.gui.atlas,
+                "E",
+                map_x + map_size - pad - 8.0,
+                cy - 4.0,
+                TEXT_WHITE,
+                true,
+            );
+
+            if let Some(r) = self
+                .gui
+                .atlas
+                .sprites
+                .get("map/decorations/player")
+                .copied()
+            {
+                let arrow = 180.0 + self.yaw;
+                let (sin_a, cos_a) = (arrow + 180.0).to_radians().sin_cos();
+                let pt =
+                    |dx: f32, dy: f32| [cx + dx * cos_a - dy * sin_a, cy + dx * sin_a + dy * cos_a];
+                let hs = 4.5;
+                batch.quad(
+                    [pt(-hs, hs), pt(hs, hs), pt(hs, -hs), pt(-hs, -hs)],
+                    [[r.u0, r.v0], [r.u1, r.v0], [r.u1, r.v1], [r.u0, r.v1]],
+                    u32::MAX,
+                );
+            }
+        }
+
+        // Subtle 5-second hold progress bar along the bottom edge of the map square
+        if let Some(started) = self.shulkds.dashboard.map_hold_started {
+            let elapsed = started.elapsed().as_secs_f32();
+            if elapsed >= 0.2 {
+                let frac = ((elapsed - 0.2) / 4.8).clamp(0.0, 1.0);
+                let bar_w = (inner - 8.0).max(12.0);
+                let bar_x = inner_x + 4.0;
+                let bar_y = inner_y + inner - 5.0;
+                batch.fill(
+                    &self.gui.atlas,
+                    bar_x,
+                    bar_y,
+                    bar_w,
+                    3.0,
+                    rgba(20, 20, 24, 210),
+                );
+                let fill_col = if self.shulkds.dashboard.minimap_disabled {
+                    rgba(92, 214, 130, 235)
+                } else {
+                    rgba(235, 198, 72, 235)
+                };
+                batch.fill(
+                    &self.gui.atlas,
+                    bar_x,
+                    bar_y,
+                    (bar_w * frac).max(1.0),
+                    3.0,
+                    fill_col,
+                );
+            }
         }
 
         // Right-hand redesigned 8-card telemetry column
@@ -2531,6 +2748,7 @@ impl Game<'_> {
     /// Smart dual-screen cadence: 120 Hz on touch, instant on discrete UI/inventory changes,
     /// 15 Hz on active Map telemetry, and 2 Hz idle so Display 2 never starves Display 0.
     pub(super) fn should_present_shulkds_bottom(&mut self, sec_size: [u32; 2]) -> bool {
+        self.tick_shulkds_minimap_hold();
         fn mix_bytes(h: &mut u64, bytes: &[u8]) {
             for &b in bytes {
                 *h ^= u64::from(b);
@@ -2558,6 +2776,7 @@ impl Game<'_> {
                 u8::from(self.remote_overlay_active()),
                 u8::from(self.is_shulkds_paused()),
                 self.shulkds.dashboard.active_tab as u8,
+                u8::from(self.shulkds.dashboard.minimap_disabled),
                 self.selected as u8,
                 u8::from(self.carried.is_some()),
                 u8::from(self.shulkds.dashboard.quick_move_mode),
@@ -2761,6 +2980,11 @@ impl Game<'_> {
                 self.handle_bottom_screen_tap(pixel_x, pixel_y, button == PointerButton::Secondary);
             }
             BottomPointerAction::Move => {
+                if self.shulkds.dashboard.map_hold_started.is_some()
+                    && !self.is_in_minimap_square(pixel_x, pixel_y, rect.width, rect.height)
+                {
+                    self.shulkds.dashboard.map_hold_started = None;
+                }
                 if self.shulkds.dashboard.pointer_down
                     && let Some(active) = self.shulkds.dashboard.active_slider.clone()
                     && let Some(idx) = active
@@ -2777,6 +3001,17 @@ impl Game<'_> {
             BottomPointerAction::Up { button } => {
                 self.shulkds.dashboard.pointer_down = false;
                 self.shulkds.dashboard.active_slider = None;
+                let was_map_hold = self.shulkds.dashboard.map_hold_started.take().is_some();
+                let already_toggled = self.shulkds.dashboard.map_hold_toggled;
+                self.shulkds.dashboard.map_hold_toggled = false;
+                if was_map_hold
+                    && !already_toggled
+                    && !self.shulkds.dashboard.minimap_disabled
+                    && self.is_in_minimap_square(pixel_x, pixel_y, rect.width, rect.height)
+                {
+                    self.cycle_map_zoom_up();
+                    self.audio.play_button_click();
+                }
                 let drag_src = self.shulkds.dashboard.drag_slot.take();
                 // Finger drag-and-drop: releasing over a different slot places/swaps held stack
                 if matches!(button, PointerButton::Primary | PointerButton::Secondary)
@@ -2831,7 +3066,20 @@ impl Game<'_> {
             }
         }
 
-        // 2. Check Persistent Bottom Hotbar taps (when placed on bottom screen)
+        // 2. Check Persistent Bottom Hotbar & Offhand taps (when placed on bottom screen)
+        if lay.show_hotbar && self.offhand.is_some() {
+            let (_, [ox, oy, ow, oh]) = lay.offhand_rects();
+            if lx >= ox && lx <= ox + ow && ly >= oy && ly <= oy + oh {
+                if self.shulkds.dashboard.active_tab == DashboardTab::Inventory {
+                    self.handle_slot_click_interact(504, right_click, false);
+                } else {
+                    self.return_shulkds_carried_to_inventory();
+                    self.remote_swap_pressed();
+                    self.audio.play_button_click();
+                }
+                return;
+            }
+        }
         if lay.show_hotbar
             && ly >= lay.hotbar_y
             && ly <= (lay.hotbar_y + lay.hotbar_h)
@@ -2889,14 +3137,24 @@ impl Game<'_> {
             .set_status(format!("Map Zoom: {}x", next));
     }
 
+    fn is_in_minimap_square(&self, lx: f32, ly: f32, bw: f32, bh: f32) -> bool {
+        if self.shulkds.dashboard.active_tab != DashboardTab::Minimap {
+            return false;
+        }
+        let lay = self.bottom_3ds_layout(0.0, 0.0, bw, bh);
+        let (ix, iy, iw, ih) = lay.inner_rect();
+        let (map_x, map_y, map_size, _, _) = Self::map_tab_metrics(ix, iy, iw, ih);
+        lx >= map_x && lx <= map_x + map_size && ly >= map_y && ly <= map_y + map_size
+    }
+
     fn handle_map_tab_tap(&mut self, lx: f32, ly: f32, x: f32, y: f32, w: f32, h: f32) {
         let (map_x, map_y, map_size, info_panel_x, info_panel_w) =
             Self::map_tab_metrics(x, y, w, h);
 
-        // Tapping directly on the parchment map cycles zoom levels
+        // Press on the parchment map arms the 5s hold-to-toggle; short release cycles zoom.
         if lx >= map_x && lx <= map_x + map_size && ly >= map_y && ly <= map_y + map_size {
-            self.cycle_map_zoom_up();
-            self.audio.play_button_click();
+            self.shulkds.dashboard.map_hold_started = Some(Instant::now());
+            self.shulkds.dashboard.map_hold_toggled = false;
             return;
         }
 
@@ -4103,21 +4361,26 @@ impl Game<'_> {
         );
         let a = &self.gui.atlas;
         let left_limit = if lay.show_hotbar {
-            lay.hotbar_x - lay.hotbar_scale - 3.0
+            if self.offhand.is_some() {
+                let ([ox, _, _, _], _) = lay.offhand_rects();
+                ox - 3.0
+            } else {
+                lay.hotbar_x - lay.hotbar_scale - 3.0
+            }
         } else {
             rect.x + rect.width * 0.45
         };
+        let top_aligned = lay.hotbar_pos == HotbarPosition::BottomScreenTop;
         let tx = (rect.x + 4.0).floor();
         let avail_w = (left_limit - tx).max(18.0);
         let raw_tw = HudBatch::text_width(a, &time_str).max(1.0);
-        let text_scale = (avail_w / raw_tw).clamp(0.60, 1.0);
-        let top_aligned = lay.hotbar_pos == HotbarPosition::BottomScreenTop;
+        let text_scale = (avail_w / raw_tw).clamp(0.58, 0.80);
         let ty = if top_aligned {
-            (lay.hotbar_y + (lay.hotbar_h - 8.0 * text_scale) * 0.5)
+            (lay.hotbar_y + (lay.hotbar_h - 7.0 * text_scale) * 0.5)
                 .floor()
                 .max(rect.y + 2.0)
         } else {
-            (rect.y + rect.height - 4.0 - 8.0 * text_scale).floor()
+            (rect.y + rect.height - 4.0 - 7.0 * text_scale).floor()
         };
         batch.text_scaled(
             a,
@@ -4129,21 +4392,39 @@ impl Game<'_> {
             true,
         );
 
-        // Right corner: crisp pixelated battery icon.
+        // Right corner: battery percentage + crisp pixelated battery icon.
         let Some((pct, charging)) = status.battery else {
             return;
         };
-        let bx = (rect.x + rect.width - 4.0 - horizon_client::dual_screen_android::BATTERY_SHELL_W)
-            .floor();
+        let batt_w = horizon_client::dual_screen_android::BATTERY_SHELL_W;
+        let batt_h = horizon_client::dual_screen_android::BATTERY_SHELL_H;
+        let bx = (rect.x + rect.width - 4.0 - batt_w).floor();
         let by = if top_aligned {
-            (lay.hotbar_y
-                + (lay.hotbar_h - horizon_client::dual_screen_android::BATTERY_SHELL_H) * 0.5)
+            (lay.hotbar_y + (lay.hotbar_h - batt_h) * 0.5)
                 .floor()
                 .max(rect.y + 2.0)
         } else {
-            (rect.y + rect.height - 4.0 - horizon_client::dual_screen_android::BATTERY_SHELL_H)
-                .floor()
+            (rect.y + rect.height - 4.0 - batt_h).floor()
         };
+        let pct_str = format!("{pct}%");
+        let pct_w = HudBatch::text_width(a, &pct_str) * text_scale;
+        let pct_x = (bx - 3.0 - pct_w).floor();
+        let pct_y = if top_aligned {
+            (lay.hotbar_y + (lay.hotbar_h - 7.0 * text_scale) * 0.5)
+                .floor()
+                .max(rect.y + 2.0)
+        } else {
+            (rect.y + rect.height - 4.0 - 7.0 * text_scale).floor()
+        };
+        batch.text_scaled(
+            a,
+            &pct_str,
+            pct_x,
+            pct_y,
+            text_scale,
+            rgba(255, 255, 255, HUD_ALPHA),
+            true,
+        );
         let grid = horizon_client::dual_screen_android::battery_pixel_grid(pct, charging);
         let (fill_hi, fill_body) = if charging {
             (
@@ -4295,6 +4576,12 @@ impl Game<'_> {
 
     /// Return `(label, text, cursor_char_index, is_masked)` for whichever text field currently has focus.
     fn active_text_field_preview(&mut self) -> (String, String, usize, bool) {
+        #[cfg(target_os = "android")]
+        if self.catalog_typing() {
+            let query = self.catalog_query().to_owned();
+            let cursor = query.chars().count();
+            return ("Catalog Search".to_owned(), query, cursor, false);
+        }
         if self.screen == super::Screen::Chat && self.title.is_none() {
             if let Some(screen) = self.ui.chat_screen.as_ref() {
                 return (
@@ -4961,7 +5248,7 @@ mod classic_carried_tests {
             (240.0_f32, 160.0_f32, HotbarPosition::BottomScreenBottom),
         ];
         for (bw, bh, hotbar) in cases {
-            let lay = Bottom3dsLayout::compute(0.0, 0.0, bw, bh, hotbar);
+            let lay = Bottom3dsLayout::compute(0.0, 0.0, bw, bh, hotbar, false);
             let (ix, iy, iw, ih) = lay.inner_rect();
             let (_, map_y, map_size, info_x, info_w) = Game::map_tab_metrics(ix, iy, iw, ih);
             let panel_y = map_y - 2.0;
@@ -5099,7 +5386,7 @@ mod classic_carried_tests {
             (240.0_f32, 160.0_f32, HotbarPosition::BottomScreenBottom),
         ];
         for (bw, bh, hotbar) in presets {
-            let lay = Bottom3dsLayout::compute(0.0, 0.0, bw, bh, hotbar);
+            let lay = Bottom3dsLayout::compute(0.0, 0.0, bw, bh, hotbar, false);
             let (ix, iy, iw, ih) = lay.inner_rect();
             let (_, map_y, map_size, info_x, info_w) = Game::map_tab_metrics(ix, iy, iw, ih);
             let rm = Game::map_right_layout(info_x, map_y - 2.0, info_w, map_size + 4.0);
@@ -5149,5 +5436,31 @@ mod classic_carried_tests {
             Game::format_biome_slug("windswept_gravelly_hills"),
             "Windswept Gravelly Hills"
         );
+    }
+
+    #[test]
+    fn offhand_hotbar_fits_with_clock_clearance_across_presets() {
+        for (bw, bh) in [(320.0_f32, 240.0), (310.0_f32, 270.0), (240.0_f32, 160.0)] {
+            for pos in [
+                HotbarPosition::BottomScreenBottom,
+                HotbarPosition::BottomScreenTop,
+            ] {
+                let lay = Bottom3dsLayout::compute(0.0, 0.0, bw, bh, pos, true);
+                let ([sx, sy, sw, sh], [cx, cy, cw, ch]) = lay.offhand_rects();
+                let right_margin = bw - (lay.hotbar_x + lay.hotbar_w);
+                assert!(
+                    (right_margin - sx).abs() <= 5.0,
+                    "offhand+hotbar not centered at {bw}x{bh}: left={sx} right={right_margin}"
+                );
+                assert!(
+                    sx >= 24.0,
+                    "clock clearance too tight at {bw}x{bh}: sx={sx}"
+                );
+                assert!(sy >= 0.0 && sy + sh <= bh);
+                assert_eq!(sx + sw, lay.hotbar_x);
+                assert!(cx >= sx && cx + cw <= lay.hotbar_x);
+                assert!(cy >= 0.0 && cy + ch <= bh);
+            }
+        }
     }
 }

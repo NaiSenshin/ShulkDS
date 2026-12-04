@@ -485,6 +485,10 @@ impl Game<'_> {
 
     /// B and Start: what Escape does where the pad is.
     pub(super) fn pad_back(&mut self) -> Result<()> {
+        #[cfg(target_os = "android")]
+        if self.catalog_back() {
+            return Ok(());
+        }
         // A server dialog owns Back, even when it cannot be closed. Never
         // open the pause screen underneath a login/confirmation form.
         if self.dialog_open() {

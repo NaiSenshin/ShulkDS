@@ -556,6 +556,12 @@ pub struct BottomDashboardState {
     pub container_reach_distance: f64,
     /// Map zoom scale in blocks per pixel (0.5, 1.0, 2.0, 4.0).
     pub map_zoom: f32,
+    /// Whether the live bottom-screen minimap is toggled off (shows dormant treasure map).
+    pub minimap_disabled: bool,
+    /// Timestamp when the user began holding down on the minimap area (5s hold toggles).
+    pub map_hold_started: Option<Instant>,
+    /// True once the current 5s hold already toggled the minimap, preventing release tap-to-zoom.
+    pub map_hold_toggled: bool,
     /// Whether to display player coordinates on the top screen (3DS style).
     pub show_coords: bool,
     /// Current pointer/stylus position normalized in bottom screen logical coordinates (0.0..1.0).
@@ -613,6 +619,9 @@ impl Default for BottomDashboardState {
             container_pos: None,
             container_reach_distance: 5.2,
             map_zoom: 2.0,
+            minimap_disabled: false,
+            map_hold_started: None,
+            map_hold_toggled: false,
             show_coords: true,
             norm_pointer_x: 0.0,
             norm_pointer_y: 0.0,

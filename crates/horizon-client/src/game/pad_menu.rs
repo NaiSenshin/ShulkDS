@@ -599,6 +599,10 @@ impl Game<'_> {
             self.pad_open_keyboard();
             return Ok(());
         }
+        if self.pad_catalog_shown() && matches!(button, Button::East | Button::Start) {
+            let _ = self.pad_catalog_back();
+            return Ok(());
+        }
         if self.shulkds_title_split_mode() && self.shulkds_title_pad_button(event_loop, button)? {
             return Ok(());
         }
@@ -1640,11 +1644,67 @@ impl Game<'_> {
 
     // ---- text fields ----
 
+    fn pad_catalog_shown(&self) -> bool {
+        #[cfg(target_os = "android")]
+        {
+            self.catalog_shown()
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            false
+        }
+    }
+
+    fn pad_catalog_back(&mut self) -> bool {
+        #[cfg(target_os = "android")]
+        {
+            self.catalog_back()
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            false
+        }
+    }
+
+    fn pad_catalog_stop_typing(&mut self) {
+        #[cfg(target_os = "android")]
+        {
+            self.catalog_stop_typing();
+        }
+    }
+
+    fn pad_catalog_typing(&self) -> bool {
+        #[cfg(target_os = "android")]
+        {
+            self.catalog_typing()
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            false
+        }
+    }
+
+    fn pad_catalog_osk(&mut self, key: Option<KeyCode>, text: Option<&str>, backspace: bool) {
+        #[cfg(target_os = "android")]
+        {
+            if let Some(t) = text {
+                self.catalog_type(t);
+            } else if backspace {
+                self.catalog_backspace();
+            } else if key == Some(KeyCode::Enter) {
+                self.catalog_submit();
+            }
+        }
+        #[cfg(not(target_os = "android"))]
+        let _ = (key, text, backspace);
+    }
+
     /// A text field has keyboard focus: chat, a sign, a book being written,
     /// a search box, the anvil's name, the title screens' and the options'
     /// fields, the LAN port.
     fn pad_typing(&self) -> bool {
-        (self.screen == Screen::Chat && self.title.is_none())
+        self.pad_catalog_typing()
+            || (self.screen == Screen::Chat && self.title.is_none())
             || self.sign_edit.is_some()
             || matches!(self.book, Some(super::books::BookScreen::Edit { .. }))
             || self.command_block_screen.is_some()
@@ -1707,6 +1767,7 @@ impl Game<'_> {
             Output::Right => (Some(KeyCode::ArrowRight), None),
             Output::Enter => (Some(KeyCode::Enter), None),
             Output::Close => {
+                self.pad_catalog_stop_typing();
                 self.pad.menu.close_osk();
                 let _ = self.dismiss_soft_keyboard();
                 return;
@@ -1717,7 +1778,9 @@ impl Game<'_> {
             Some(k @ (KeyCode::ArrowLeft | KeyCode::ArrowRight)) => Some(k),
             _ => None,
         };
-        if self.screen == Screen::Chat && self.title.is_none() {
+        if self.pad_catalog_typing() {
+            self.pad_catalog_osk(key, text, backspace);
+        } else if self.screen == Screen::Chat && self.title.is_none() {
             match text {
                 Some(t) => self.chat_type(t),
                 None => self.chat_key_code(key.expect("a key"), None),

@@ -169,6 +169,7 @@ impl Game<'_> {
         {
             if self.shulkds.dashboard.active_tab
                 != horizon_client::dual_screen::DashboardTab::Minimap
+                || self.shulkds.dashboard.minimap_disabled
             {
                 return;
             }
@@ -251,7 +252,10 @@ impl Game<'_> {
         if self.shulkds.config.enabled
             && self.screen == super::Screen::Playing
             && self.title.is_none()
-            && self.pad.state.held(horizon_client::gamepad::Button::DPadDown)
+            && self
+                .pad
+                .state
+                .held(horizon_client::gamepad::Button::DPadDown)
         {
             z.0 *= 3.5;
             z.2 *= 0.35;

@@ -1,15 +1,17 @@
-ShulkDS `v1.0.5` introduces a built-in Minecraft-themed in-client keyboard on the bottom screen for typing across menus and in-game text fields.
+ShulkDS `v1.0.6` adds a bottom-screen offhand slot, a hold gesture to toggle the minimap, and updates the catalog.
 
 ## Highlights
 
-- **In-client keyboard:** Added a built-in keyboard on the bottom display with touch and controller support so typing works reliably across all menus and devices.
+- **Bottom-screen offhand slot:** Shows your equipped offhand item beside the bottom hotbar with tap support to swap or manage items.
+- **Hold to toggle minimap:** Holding down on the minimap for five seconds disables or re-enables live terrain rendering, showing a clean gray chart when off.
+- **Mods catalog notice:** Marks the mods catalog section as temporarily unavailable while keeping resource packs and shader packs active.
 
 ## Install
 
-- Accept the in-app update prompt inside ShulkDS (or use Options -> Horizon / ShulkDS -> Check for Updates), or download **`shulkds-1.0.5-arm64-v8a.apk`** below.
+- Accept the in-app update prompt inside ShulkDS (or use Options -> Horizon / ShulkDS -> Check for Updates), or download **`shulkds-1.0.6-arm64-v8a.apk`** below.
 
 ## SHA-256
 
 ```text
-7c973e45de04e82b6be79591a114caec7c615ae94bbc92c46388d881af243ff8  shulkds-1.0.5-arm64-v8a.apk
+b89adf13427485070d2544e691cba9476004fa3630cf837fca91dbf2ea8047ed  shulkds-1.0.6-arm64-v8a.apk
 ```

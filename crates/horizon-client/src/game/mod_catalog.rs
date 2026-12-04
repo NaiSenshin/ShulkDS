@@ -320,6 +320,17 @@ fn draw_list(
     drawn: &mut Vec<([f32; 4], Act)>,
 ) {
     let (top, bottom) = (HEAD_H, ui.h - FOOT_H);
+    if card.shelf == Shelf::Mods {
+        ui.text(
+            Face::Regular,
+            BODY_TEXT,
+            MARGIN + 14.0,
+            top + 18.0,
+            color::MUTED,
+            "Mods catalog is currently unavailable.",
+        );
+        return;
+    }
     let row_w = edge - MARGIN;
     let text_w = row_w - ROW_BUTTON_W - 44.0;
     let rows = shared.feed.rows();
@@ -328,8 +339,16 @@ fn draw_list(
         let project = &rows[i];
         let y = top + i as f32 * ROW_H - scrolled;
         let row = ROW_H - ROW_GAP;
-        ui.rounded(MARGIN, y, row_w, row, 12.0, color::RAISED);
-        let title = if starling_catalog::is_native_mod(project) {
+        let is_native = starling_catalog::is_native_mod(project);
+        ui.rounded(
+            MARGIN,
+            y,
+            row_w,
+            row,
+            12.0,
+            if is_native { color::BG } else { color::RAISED },
+        );
+        let title = if is_native {
             format!("{} (native mod)", project.title)
         } else {
             project.title.clone()
@@ -340,7 +359,7 @@ fn draw_list(
             TITLE_TEXT,
             MARGIN + 14.0,
             y + 8.0,
-            color::TEXT,
+            if is_native { color::MUTED } else { color::TEXT },
             &title,
         );
         let about = starling_catalog::caution(project).unwrap_or_else(|| project.summary.clone());
@@ -379,6 +398,9 @@ fn draw_list(
             if let Some(part) = list::shown_part(remove, top, bottom) {
                 drawn.push((part, Act::Remove(i)));
             }
+        } else if is_native {
+            ui.rounded(rect[0], rect[1], rect[2], rect[3], 10.0, color::RAISED);
+            label(ui, rect, color::MUTED, "Unavailable");
         } else {
             plate(ui, rect, "Install", true);
             if let Some(part) = list::shown_part(rect, top, bottom) {
@@ -565,11 +587,17 @@ impl Game<'_> {
     /// The screen, on the shelf it was on.
     pub(super) fn open_catalog(&mut self) {
         starling_catalog::set_game_home(Self::game_dir());
+        let shulkds = self.shulkds.config.enabled;
         let card = &mut self.catalog;
+        let can_type = shulkds && card.shelf != Shelf::Mods;
         card.shown = true;
+        card.typing = can_type;
         card.notice = None;
         card.installed = starling_catalog::installed_projects(&Self::game_dir());
         self.catalog_search();
+        if can_type {
+            self.request_field_soft_keyboard();
+        }
     }
 
     /// Android's Back while the screen is open: it answers the question about a deletion with no,
@@ -579,9 +607,14 @@ impl Game<'_> {
         if !card.shown {
             return false;
         }
+        let mut closed = false;
         if card.removing.take().is_none() {
             card.shown = false;
             card.typing = false;
+            closed = true;
+        }
+        if closed && self.shulkds.config.enabled {
+            self.dismiss_soft_keyboard();
         }
         true
     }
@@ -682,6 +715,16 @@ impl Game<'_> {
             horizon_client::shader_pack_list::scan(&Self::shader_packs_dir());
     }
 
+    /// Whether the catalog overlay is currently open.
+    pub(super) fn catalog_shown(&self) -> bool {
+        self.catalog.shown
+    }
+
+    /// Stops catalog search-box typing focus without closing the catalog.
+    pub(super) fn catalog_stop_typing(&mut self) {
+        self.catalog.typing = false;
+    }
+
     /// Whether the keyboard types in the search box (`text_context`).
     pub(super) fn catalog_typing(&self) -> bool {
         self.catalog.shown && self.catalog.typing
@@ -717,6 +760,9 @@ impl Game<'_> {
     fn catalog_search(&mut self) {
         self.refresh_installed();
         self.catalog.list.reset();
+        if self.catalog.shelf == Shelf::Mods {
+            return;
+        }
         let ask = self
             .catalog
             .shared
@@ -962,30 +1008,45 @@ impl Game<'_> {
             .map(|(_, act)| act.clone());
         // A tap anywhere else leaves the search box; what was typed still runs.
         if !matches!(act, Some(Act::Search | Act::Clear)) {
-            card.typing = false;
+            self.catalog.typing = false;
+            if self.shulkds.config.enabled {
+                self.dismiss_soft_keyboard();
+            }
         }
         let Some(act) = act else {
             return true;
         };
         match act {
-            Act::Close => card.shown = false,
+            Act::Close => {
+                self.catalog.shown = false;
+                self.catalog.typing = false;
+                if self.shulkds.config.enabled {
+                    self.dismiss_soft_keyboard();
+                }
+            }
             Act::Shelf(shelf) => {
+                let card = &mut self.catalog;
                 card.shelf = shelf;
                 card.typed_at = None;
                 card.notice = None;
                 self.catalog_search();
             }
-            Act::Search => card.typing = true,
+            Act::Search => {
+                self.catalog.typing = true;
+                self.request_field_soft_keyboard();
+            }
             Act::Clear => {
+                let card = &mut self.catalog;
                 card.query.clear();
                 card.typed_at = None;
                 self.catalog_search();
             }
             Act::Everything => {
-                card.everything = !card.everything;
+                self.catalog.everything = !self.catalog.everything;
                 self.catalog_search();
             }
             Act::Retry => {
+                let card = &mut self.catalog;
                 let ask = card
                     .shared
                     .lock()
@@ -999,11 +1060,11 @@ impl Game<'_> {
             Act::Install(index) => self.catalog_install(index),
             Act::Remove(index) => self.catalog_ask_remove(index),
             Act::ConfirmRemove => {
-                if let Some(project) = card.removing.take() {
+                if let Some(project) = self.catalog.removing.take() {
                     self.catalog_remove(project);
                 }
             }
-            Act::CancelRemove => card.removing = None,
+            Act::CancelRemove => self.catalog.removing = None,
         }
         true
     }

@@ -4,8 +4,9 @@
 //! (`horizon_mods::index::check_file`: size, SHA-256, the author's signature, the file's own
 //! manifest), and files the index says were taken down are refused and turned off.
 use super::{
+    FileRef, GAME, Kind, Project, Query, Source, SourceId, Version,
     details::{Details, Link},
-    download, installed, java, FileRef, Kind, Project, Query, Source, SourceId, Version, GAME,
+    download, installed, java,
 };
 use horizon_mods::index::{self, Index, Trust};
 use std::collections::HashMap;
@@ -14,8 +15,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// Where the registry publishes its index (GitHub Pages of horizon-rust/horizon-mods).
-pub const INDEX_URL: &str = "https://horizon-rust.github.io/horizon-mods/index.json";
+/// Where the registry publishes its index.
+pub const INDEX_URL: &str = "https://dl.playhorizon.dev/mods/index.json";
 /// The registry's pages on the website, `<SITE>/<id>`.
 const SITE: &str = "https://playhorizon.dev/mods";
 /// The report form of a project.
@@ -87,16 +88,140 @@ pub fn index() -> Result<Arc<Index>, String> {
         }
         Err(e) => {
             let kept = fs::read_to_string(&cache).map_err(|_| e.clone())?;
-            match local() {
-                true => Index::parse_local(&kept),
-                false => Index::parse(&kept),
-            }
-            .map_err(|_| e)?
+            parse_index_text(&kept, local()).map_err(|_| e)?
         }
     };
     let index = Arc::new(index);
     *LOADED.lock().unwrap() = Some((Instant::now(), index.clone()));
     Ok(index)
+}
+
+fn parse_index_text(text: &str, local_files: bool) -> Result<Index, String> {
+    let primary = match local_files {
+        true => Index::parse_local(text),
+        false => Index::parse(text),
+    };
+    if primary.is_ok() {
+        return primary;
+    }
+    parse_mirror_index(text).or(primary)
+}
+
+fn parse_mirror_index(text: &str) -> Result<Index, String> {
+    #[derive(serde::Deserialize)]
+    struct MirrorIndex {
+        #[serde(default)]
+        generated_at: String,
+        #[serde(default)]
+        mirror_base: String,
+        #[serde(default)]
+        skipped_revoked: Vec<String>,
+        mods: Vec<MirrorMod>,
+    }
+    #[derive(serde::Deserialize)]
+    struct MirrorMod {
+        id: String,
+        name: String,
+        kind: String,
+        #[serde(default)]
+        summary: String,
+        #[serde(default)]
+        authors: Vec<String>,
+        #[serde(default)]
+        license: String,
+        #[serde(default)]
+        version: String,
+        #[serde(default)]
+        published: String,
+        #[serde(default)]
+        game: String,
+        file: String,
+        sha256: String,
+        size: u64,
+    }
+    let mirror: MirrorIndex =
+        serde_json::from_str(text).map_err(|e| format!("not a mod index: {e}"))?;
+    let base = if mirror.mirror_base.trim().is_empty() {
+        "https://dl.playhorizon.dev/mods"
+    } else {
+        mirror.mirror_base.trim_end_matches('/')
+    };
+    let mut projects = Vec::with_capacity(mirror.mods.len());
+    for m in mirror.mods {
+        if m.id.trim().is_empty()
+            || m.name.trim().is_empty()
+            || m.file.trim().is_empty()
+            || m.size == 0
+        {
+            continue;
+        }
+        let kind = index::Kind::from(m.kind);
+        let file_name = if kind == index::Kind::NativeMod && m.file.ends_with(".hmod") {
+            m.file.trim_end_matches(".hmod").to_owned() + ".hnmod"
+        } else {
+            m.file.clone()
+        };
+        projects.push(index::Project {
+            id: m.id.clone(),
+            kind,
+            name: m.name,
+            summary: m.summary,
+            description: String::new(),
+            authors: m.authors,
+            owners: Vec::new(),
+            license: if m.license.trim().is_empty() {
+                "All Rights Reserved".to_owned()
+            } else {
+                m.license
+            },
+            source: format!("{SITE}/{}", m.id),
+            icon: Some(format!("{base}/pages/icons/{}.png", m.id)),
+            key: None,
+            versions: vec![index::Version {
+                version: if m.version.trim().is_empty() {
+                    "1.0.0".to_owned()
+                } else {
+                    m.version
+                },
+                published: m.published,
+                changelog: String::new(),
+                api: "0.1".to_owned(),
+                side: None,
+                capabilities: Vec::new(),
+                api_level: None,
+                game: if m.game.trim().is_empty() {
+                    GAME.to_owned()
+                } else {
+                    m.game
+                },
+                requires: Vec::new(),
+                file: index::File {
+                    name: file_name,
+                    url: format!("{base}/files/{}", m.file),
+                    sha256: m.sha256,
+                    size: m.size,
+                    signature: None,
+                },
+            }],
+            downloads: 0,
+        });
+    }
+    let revoked = mirror
+        .skipped_revoked
+        .into_iter()
+        .map(|id| index::Revoked {
+            id,
+            sha256: None,
+            reason: "revoked by registry".to_owned(),
+            date: String::new(),
+        })
+        .collect();
+    Ok(Index {
+        schema: index::SCHEMA,
+        generated: mirror.generated_at,
+        projects,
+        revoked,
+    })
 }
 
 fn fetch_index() -> Result<(Index, String), String> {
@@ -117,10 +242,7 @@ fn fetch_index() -> Result<(Index, String), String> {
     } else {
         fs::read_to_string(&at).map_err(|e| format!("{at}: {e}"))?
     };
-    let index = match local() {
-        true => Index::parse_local(&text)?,
-        false => Index::parse(&text)?,
-    };
+    let index = parse_index_text(&text, local())?;
     Ok((index, text))
 }
 
@@ -793,10 +915,7 @@ pub fn before_play(home: &Path) {
         return;
     }
     let kept = fs::read_to_string(crate::backend::game_home().join(CACHE)).ok();
-    let parse = |t: String| match local() {
-        true => Index::parse_local(&t).ok(),
-        false => Index::parse(&t).ok(),
-    };
+    let parse = |t: String| parse_index_text(&t, local()).ok();
     if let Some(index) = kept.and_then(parse) {
         for line in turn_off_revoked(&index, home) {
             eprintln!("{line}");
@@ -808,6 +927,72 @@ pub fn before_play(home: &Path) {
             turn_off_revoked(&index, &home);
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_playhorizon_mirror_index_format() {
+        let json = r#"{
+            "generated_at": "2026-11-29 19:41 UTC",
+            "mirror_base": "https://dl.playhorizon.dev/mods",
+            "skipped_revoked": ["twilightforest"],
+            "mods": [
+                {
+                    "id": "skins_3d",
+                    "name": "3D Skins",
+                    "kind": "native-mod",
+                    "summary": "3D skin layer.",
+                    "authors": ["_idom_"],
+                    "license": "MIT",
+                    "version": "2.0.1",
+                    "published": "2026-11-20",
+                    "game": "26.3",
+                    "file": "skins_3d-2.0.1.hmod",
+                    "sha256": "a0248c381a0e5f803aa5f4e85152ed8813a7e049699b066506a569e93db1b695",
+                    "size": 16512
+                },
+                {
+                    "id": "additional_lights",
+                    "name": "Additional Lights",
+                    "kind": "mod",
+                    "summary": "80 decorative lamps.",
+                    "authors": ["mgen256"],
+                    "license": "MIT",
+                    "version": "3.1.4",
+                    "published": "2026-11-09",
+                    "game": "26.3",
+                    "file": "additional_lights.hmod",
+                    "sha256": "9fc4f2f9e2a259d475202749c269673301da13a9d2ff0cec6346947becaacb83",
+                    "size": 262863
+                }
+            ]
+        }"#;
+        let idx = parse_index_text(json, false).expect("mirror index parses");
+        assert_eq!(idx.projects.len(), 2);
+        assert_eq!(idx.revoked.len(), 1);
+        assert_eq!(idx.revoked[0].id, "twilightforest");
+        assert_eq!(idx.projects[0].kind, index::Kind::NativeMod);
+        assert_eq!(
+            idx.projects[0].versions[0].file.name,
+            "skins_3d-2.0.1.hnmod"
+        );
+        assert_eq!(
+            idx.projects[0].versions[0].file.url,
+            "https://dl.playhorizon.dev/mods/files/skins_3d-2.0.1.hmod"
+        );
+        assert_eq!(
+            idx.projects[0].icon.as_deref(),
+            Some("https://dl.playhorizon.dev/mods/pages/icons/skins_3d.png")
+        );
+        assert_eq!(idx.projects[1].kind, index::Kind::Mod);
+        assert_eq!(
+            idx.projects[1].versions[0].file.url,
+            "https://dl.playhorizon.dev/mods/files/additional_lights.hmod"
+        );
+    }
 }
 
 pub mod pack;
