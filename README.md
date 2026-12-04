@@ -36,28 +36,7 @@ ShulkDS is a dual-screen Android fork of [Horizon](https://github.com/horizon-ru
 
 ## Known Issues & Planned Features
 
-### Critical
-- [x] `Bug` Fix bottom-screen scaling and clean up UI (AYN Thor)
-
-### High Priority
-- [x] `Feature` Customizable hotbar and HUD positioning
-- [ ] `Bug` Investigate temporary 60 Hz refresh-rate lock (Retroid Pocket)
-- [ ] `Optimization` Reduce heating when using Distant Horizons
-- [x] `Feature` Automatic update system
-- [ ] `Feature` Built-in bug reporting with logs and GitHub integration
-
-### Medium Priority
-- [x] `Feature` Optional classic crafting
-- [x] `Feature` Optional classic inventory
-- [x] `Feature` Fast crafting (hold craft button)
-- [ ] `Compatibility` Support additional Minecraft mods
-- [ ] `Feature` Built-in mod manager
-- [ ] `Feature` Complete Multi-Language localization
-- [ ] `Feature` Local/offline account support
-
-### Low Priority
-- [ ] `Feature` More handheld-oriented features
-- [ ] `Project` Shulk dedicated server
+Known issues and planned features have moved to the [ShulkDS Discord](https://shulk.sensh.in/discord).
 
 ## Install
 
