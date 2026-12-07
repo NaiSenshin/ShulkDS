@@ -609,15 +609,15 @@ impl Game<'_> {
         if self.pad_legacy_crafting_active() && self.pad_legacy_crafting_button(button) {
             if matches!(
                 button,
-                Button::DPadUp
-                    | Button::DPadDown
-                    | Button::DPadLeft
-                    | Button::DPadRight
-                    | Button::South
-            ) {
+                Button::DPadUp | Button::DPadDown | Button::DPadLeft | Button::DPadRight
+            ) || (button == Button::South && !self.legacy_merchant_open())
+            {
                 self.pad.menu.repeats = 0;
                 self.pad.menu.repeat = Some((button, Instant::now(), false));
-            } else if matches!(button, Button::LeftBumper | Button::RightBumper) {
+            } else if matches!(
+                button,
+                Button::LeftBumper | Button::RightBumper | Button::South
+            ) {
                 self.pad.menu.repeat = None;
             }
             return Ok(());
@@ -1140,7 +1140,8 @@ impl Game<'_> {
                 && !self.pad_legacy_crafting_active()
                 && self.pad.menu.held[0]
                 && self.pad_over_classic_craft_slot();
-            let fast_craft = self.pad_legacy_crafting_active() || classic_hold;
+            let fast_craft =
+                (self.pad_legacy_crafting_active() && !self.legacy_merchant_open()) || classic_hold;
             if button == Button::South && !fast_craft {
                 self.pad.menu.repeat = None;
             } else {

@@ -2447,6 +2447,20 @@ impl Game<'_> {
     ) -> Vec<(horizon_client::text::Text, u32)> {
         self.stack_tooltip_lines(stack, false, false)
     }
+    /// Localized enchantment display lines `(label, is_curse)` in `#tooltip_order`,
+    /// covering both stored enchantments (Enchanted Books) and applied enchantments.
+    pub(super) fn stack_enchantment_display(&self, stack: &ItemStack) -> Vec<(String, bool)> {
+        let display = horizon_client::item_tooltip::TooltipDisplay::for_stack(stack);
+        let e = &self.stations().enchantments;
+        let mut enchants = Vec::new();
+        if display.shows("minecraft:stored_enchantments") {
+            enchants.extend(e.tooltip(stack.stored_enchantments()));
+        }
+        if display.shows("minecraft:enchantments") {
+            enchants.extend(e.tooltip(stack.enchantments()));
+        }
+        enchants
+    }
     /// `ItemStack.getRarity`'s colour for the name line and a `[name]` link.
     fn rarity_color(&self, stack: &ItemStack) -> u32 {
         let props = self.stations().enchantments.props(&stack.item);
@@ -2463,7 +2477,7 @@ impl Game<'_> {
     }
     /// `ItemStack.getHoverName`: the custom name, a written book's title, the
     /// item name component, else the item's or potion's name.
-    fn stack_hover_name(&self, stack: &ItemStack) -> String {
+    pub(super) fn stack_hover_name(&self, stack: &ItemStack) -> String {
         if let Some(n) = stack.custom_name() {
             n.to_owned()
         } else if let Some(title) = stack
@@ -3497,5 +3511,178 @@ mod cycling_tests {
         assert_eq!(additions[..m].len(), 7);
         assert_eq!(smithing_slot_icons(Some("minecraft:stick")).1, 0);
         assert_eq!(smithing_slot_icons(None).3, 0);
+    }
+
+    #[test]
+    fn enchantment_line_packing_respects_bounds_and_curse_colors() {
+        let enchants = vec![
+            ("Sharpness V".to_owned(), false),
+            ("Curse of Vanishing".to_owned(), true),
+            ("Unbreaking III".to_owned(), false),
+            ("Looting III".to_owned(), false),
+        ];
+        let measure = |s: &str| (s.chars().count() as f32) * 6.0;
+        let normal = rgba(170, 170, 170, 255);
+        let curse = rgba(255, 85, 85, 255);
+
+        let one_per = pack_enchantment_lines(&enchants, 140.0, 4, true, normal, curse, &measure);
+        assert_eq!(one_per.len(), 4);
+        assert_eq!(one_per[1], vec![("Curse of Vanishing".to_owned(), curse)]);
+
+        let wrapped = pack_enchantment_lines(&enchants, 180.0, 2, false, normal, curse, &measure);
+        assert_eq!(wrapped.len(), 2);
+        for line in &wrapped {
+            let total: String = line.iter().map(|(s, _)| s.as_str()).collect();
+            assert!(measure(&total) <= 180.0, "overflowed line: {total}");
+        }
+        assert!(wrapped.iter().flatten().any(|(_, c)| *c == curse));
+
+        let clamped = pack_enchantment_lines(&enchants, 96.0, 1, false, normal, curse, &measure);
+        assert_eq!(clamped.len(), 1);
+        let joined: String = clamped[0].iter().map(|(s, _)| s.as_str()).collect();
+        assert!(joined.ends_with("..."));
+        assert!(measure(&joined) <= 96.0);
+    }
+}
+
+/// Truncate `text` with `"..."` so `measure` stays within `max_raw_w`.
+pub(super) fn truncate_to_raw_width(
+    text: &str,
+    max_raw_w: f32,
+    measure: &impl Fn(&str) -> f32,
+) -> String {
+    if measure(text) <= max_raw_w {
+        return text.to_owned();
+    }
+    let ellipsis = "...";
+    if measure(ellipsis) > max_raw_w {
+        return String::new();
+    }
+    let mut s = text.to_owned();
+    while !s.is_empty() && measure(&format!("{s}{ellipsis}")) > max_raw_w {
+        s.pop();
+    }
+    format!("{s}{ellipsis}")
+}
+
+/// Fit `text` to `max_w` between `min_scale` and `max_scale`, returning `(fitted, raw_w, scale)`.
+pub(super) fn fit_scaled_line(
+    text: &str,
+    max_w: f32,
+    min_scale: f32,
+    max_scale: f32,
+    measure: &impl Fn(&str) -> f32,
+) -> (String, f32, f32) {
+    let mut fitted = text.to_owned();
+    let mut raw_w = (measure(&fitted) - 1.0).max(1.0);
+    if raw_w * min_scale > max_w {
+        fitted = truncate_to_raw_width(&fitted, max_w / min_scale, measure);
+        raw_w = (measure(&fitted) - 1.0).max(1.0);
+    }
+    let scale = (max_w / raw_w).clamp(min_scale, max_scale);
+    (fitted, raw_w, scale)
+}
+
+/// Pack `(enchantment_name, is_curse)` pairs into up to `max_lines` rows of colored segments
+/// whose measured unscaled width never exceeds `max_raw_w`.
+pub(super) fn pack_enchantment_lines(
+    enchants: &[(String, bool)],
+    max_raw_w: f32,
+    max_lines: usize,
+    one_per_line_if_fits: bool,
+    normal_col: u32,
+    curse_col: u32,
+    measure: &impl Fn(&str) -> f32,
+) -> Vec<Vec<(String, u32)>> {
+    if enchants.is_empty() || max_lines == 0 || max_raw_w <= 0.0 {
+        return Vec::new();
+    }
+    if one_per_line_if_fits && enchants.len() <= max_lines {
+        return enchants
+            .iter()
+            .map(|(name, is_curse)| {
+                let col = if *is_curse { curse_col } else { normal_col };
+                vec![(truncate_to_raw_width(name, max_raw_w, measure), col)]
+            })
+            .collect();
+    }
+    let mut lines: Vec<Vec<(String, u32)>> = vec![Vec::new()];
+    let mut cur_w = 0.0_f32;
+    let sep_w = measure(", ");
+    for (name, is_curse) in enchants {
+        let col = if *is_curse { curse_col } else { normal_col };
+        let name_w = measure(name);
+        let needs_break = {
+            let cur = lines.last().expect("at least one line");
+            !cur.is_empty() && cur_w + sep_w + name_w > max_raw_w && lines.len() < max_lines
+        };
+        if needs_break {
+            lines.push(Vec::new());
+            cur_w = 0.0;
+        }
+        let target = lines.last_mut().expect("at least one line");
+        if !target.is_empty() {
+            target.push((", ".to_owned(), normal_col));
+            cur_w += sep_w;
+        }
+        target.push((name.clone(), col));
+        cur_w += name_w;
+    }
+
+    let line_width = |segs: &[(String, u32)]| -> f32 {
+        let joined: String = segs.iter().map(|(s, _)| s.as_str()).collect();
+        measure(&joined)
+    };
+    let ellipsis = "...";
+    let ellipsis_w = measure(ellipsis);
+    for line in &mut lines {
+        if line_width(line) <= max_raw_w {
+            continue;
+        }
+        while line.len() > 1 && line_width(line) + ellipsis_w > max_raw_w {
+            let Some((last_text, last_col)) = line.pop() else {
+                break;
+            };
+            if last_text == ", " {
+                continue;
+            }
+            let prefix_w = line_width(line);
+            let avail_for_last = max_raw_w - prefix_w;
+            let fitted = truncate_to_raw_width(&last_text, avail_for_last, measure);
+            if fitted.len() > ellipsis.len() + 2 {
+                line.push((fitted, last_col));
+                break;
+            }
+            if matches!(line.last(), Some((s, _)) if s == ", ") {
+                line.pop();
+            }
+            if line_width(line) + ellipsis_w <= max_raw_w {
+                let col = line.last().map_or(normal_col, |(_, c)| *c);
+                line.push((ellipsis.to_owned(), col));
+                break;
+            }
+        }
+        if line_width(line) > max_raw_w
+            && let Some((only, col)) = line.first_mut()
+        {
+            *only = truncate_to_raw_width(only, max_raw_w, measure);
+            let _ = col;
+        }
+    }
+    lines
+}
+
+/// Draw a line of `(segment, color)` pieces scaled by `scale` starting at `(x, y)`.
+pub(super) fn draw_enchantment_segments(
+    batch: &mut HudBatch,
+    atlas: &horizon_client::hud::HudAtlas,
+    segs: &[(String, u32)],
+    mut x: f32,
+    y: f32,
+    scale: f32,
+    shadow: bool,
+) {
+    for (seg, col) in segs {
+        x += batch.text_scaled(atlas, seg, x, y, scale, *col, shadow);
     }
 }

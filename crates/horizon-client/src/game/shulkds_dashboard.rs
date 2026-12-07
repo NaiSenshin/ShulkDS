@@ -2129,29 +2129,29 @@ impl Game<'_> {
         );
     }
 
-    fn selected_inventory_item_display(&mut self) -> (String, u32) {
-        let slot_stack;
+    fn selected_inventory_item_display(&mut self) -> (String, u32, Vec<(String, bool)>) {
         let stack = if let Some(carried) = self.carried.as_ref() {
-            carried
+            carried.clone()
         } else {
             let slot = self.shulkds.dashboard.active_slot.unwrap_or(self.selected);
-            slot_stack = self.slot_view(slot);
-            let Some(s) = slot_stack.as_ref() else {
-                return ("Empty".to_owned(), rgba(154, 162, 186, 255));
+            let Some(s) = self.slot_view(slot) else {
+                return ("Empty".to_owned(), rgba(154, 162, 186, 255), Vec::new());
             };
             s
         };
-        let name =
-            horizon_client::item_tooltip::name_line(stack, &|key| self.pack.names.display_get(key));
+        let name = horizon_client::item_tooltip::name_line(&stack, &|key| {
+            self.pack.names.display_get(key)
+        });
         let default_rarity = self.item_rarity(&stack.item);
-        let rarity = horizon_client::item_tooltip::rarity(stack, &default_rarity);
+        let rarity = horizon_client::item_tooltip::rarity(&stack, &default_rarity);
         let color = match rarity {
             "uncommon" => rgba(255, 255, 85, 255),
             "rare" => rgba(85, 255, 255, 255),
             "epic" => rgba(255, 85, 255, 255),
             _ => TEXT_WHITE,
         };
-        (name, color)
+        let enchants = self.stack_enchantment_display(&stack);
+        (name, color, enchants)
     }
 
     fn draw_3ds_inventory_tab(
@@ -2285,25 +2285,107 @@ impl Game<'_> {
         );
         self.draw_mc_tooltip_box(batch, m.info_x, m.info_y, m.info_w, m.info_h);
         {
-            let (mut item_name, item_col) = self.selected_inventory_item_display();
+            let (item_name, item_col, enchants) = self.selected_inventory_item_display();
             let a = &self.gui.atlas;
             let max_w = (m.info_w - 10.0).max(16.0);
-            let min_scale = 0.72f32;
-            let mut raw_w = (HudBatch::text_width(a, &item_name) - 1.0).max(1.0);
-            if raw_w * min_scale > max_w {
-                while !item_name.is_empty()
-                    && (HudBatch::text_width(a, &format!("{item_name}...")) - 1.0) * min_scale
-                        > max_w
-                {
-                    item_name.pop();
+            let measure = |s: &str| HudBatch::text_width(a, s);
+            if enchants.is_empty() {
+                let (fitted, raw_w, scale) =
+                    super::stations::fit_scaled_line(&item_name, max_w, 0.72, 1.0, &measure);
+                let tx = (m.info_x + (m.info_w - raw_w * scale) * 0.5).floor();
+                let ty = (m.info_y + (m.info_h - 8.0 * scale) * 0.5).floor();
+                batch.text_scaled(a, &fitted, tx, ty, scale, item_col, true);
+            } else {
+                let inner_top = m.info_y + 2.0;
+                let inner_h = (m.info_h - 4.0).max(8.0);
+                let normal_col = rgba(170, 170, 170, 255);
+                let curse_col = rgba(255, 85, 85, 255);
+
+                let single_joined: String = enchants
+                    .iter()
+                    .map(|(n, _)| n.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let single_raw_w = measure(&single_joined).max(1.0);
+                let use_two_ench_lines = inner_h >= 18.0 && single_raw_w * 0.72 > max_w;
+
+                let (name_min, name_max) = if inner_h < 18.0 {
+                    (0.48f32, 0.68f32)
+                } else if use_two_ench_lines {
+                    (0.58f32, 0.76f32)
+                } else {
+                    (0.62f32, 0.88f32)
+                };
+                let (fitted_name, name_raw_w, name_scale) = super::stations::fit_scaled_line(
+                    &item_name, max_w, name_min, name_max, &measure,
+                );
+
+                let (ench_scale, ench_lines) = if !use_two_ench_lines {
+                    let s = if inner_h < 18.0 {
+                        (max_w / single_raw_w).clamp(0.45, 0.62)
+                    } else {
+                        (max_w / single_raw_w).clamp(0.66, 0.76)
+                    };
+                    let lines = super::stations::pack_enchantment_lines(
+                        &enchants,
+                        max_w / s,
+                        1,
+                        false,
+                        normal_col,
+                        curse_col,
+                        &measure,
+                    );
+                    (s, lines)
+                } else {
+                    let mut s = 0.64f32;
+                    let mut lines = super::stations::pack_enchantment_lines(
+                        &enchants,
+                        max_w / s,
+                        2,
+                        false,
+                        normal_col,
+                        curse_col,
+                        &measure,
+                    );
+                    let truncated = lines
+                        .last()
+                        .and_then(|l| l.last())
+                        .is_some_and(|(t, _)| t.ends_with("..."));
+                    if truncated {
+                        s = 0.56f32;
+                        lines = super::stations::pack_enchantment_lines(
+                            &enchants,
+                            max_w / s,
+                            2,
+                            false,
+                            normal_col,
+                            curse_col,
+                            &measure,
+                        );
+                    }
+                    (s, lines)
+                };
+
+                let gap1 = if ench_lines.len() >= 2 { 1.5 } else { 2.0 };
+                let gap2 = 1.0;
+                let total_h = 8.0 * name_scale
+                    + gap1
+                    + ench_lines.len() as f32 * (8.0 * ench_scale)
+                    + ench_lines.len().saturating_sub(1) as f32 * gap2;
+                let y0 = (inner_top + ((inner_h - total_h) * 0.5).max(0.0)).floor();
+                let name_tx = (m.info_x + (m.info_w - name_raw_w * name_scale) * 0.5).floor();
+                batch.text_scaled(a, &fitted_name, name_tx, y0, name_scale, item_col, true);
+
+                for (idx, segs) in ench_lines.iter().enumerate() {
+                    let joined: String = segs.iter().map(|(s, _)| s.as_str()).collect();
+                    let line_raw_w = measure(&joined);
+                    let lx = (m.info_x + (m.info_w - line_raw_w * ench_scale) * 0.5).floor();
+                    let ly = y0 + 8.0 * name_scale + gap1 + idx as f32 * (8.0 * ench_scale + gap2);
+                    super::stations::draw_enchantment_segments(
+                        batch, a, segs, lx, ly, ench_scale, true,
+                    );
                 }
-                item_name.push_str("...");
-                raw_w = (HudBatch::text_width(a, &item_name) - 1.0).max(1.0);
             }
-            let scale = (max_w / raw_w).clamp(min_scale, 1.0);
-            let tx = (m.info_x + (m.info_w - raw_w * scale) * 0.5).floor();
-            let ty = (m.info_y + (m.info_h - 8.0 * scale) * 0.5).floor();
-            batch.text_scaled(a, &item_name, tx, ty, scale, item_col, true);
         }
 
         // 4. Recessed grey action tray + buttons inside outer white panel below inventory grid
@@ -2760,6 +2842,17 @@ impl Game<'_> {
                 mix_bytes(h, &st.count.to_le_bytes());
                 mix_bytes(h, &st.damage.to_le_bytes());
                 mix_bytes(h, st.item.as_bytes());
+                if let Some(custom) = st.custom_name() {
+                    mix_bytes(h, custom.as_bytes());
+                }
+                for (id, lvl) in st.enchantments() {
+                    mix_bytes(h, id.as_bytes());
+                    mix_bytes(h, &lvl.to_le_bytes());
+                }
+                for (id, lvl) in st.stored_enchantments() {
+                    mix_bytes(h, id.as_bytes());
+                    mix_bytes(h, &lvl.to_le_bytes());
+                }
             } else {
                 mix_bytes(h, &[0xff]);
             }
@@ -2793,6 +2886,9 @@ impl Game<'_> {
         mix_bytes(&mut h, self.dim.id().as_bytes());
         mix_bytes(&mut h, &self.shulkds_update_sig().to_le_bytes());
         mix_opt_stack(&mut h, self.carried.as_ref());
+        let active_slot_idx = self.shulkds.dashboard.active_slot.unwrap_or(self.selected);
+        let active_slot_stack = self.slot_view(active_slot_idx);
+        mix_opt_stack(&mut h, active_slot_stack.as_ref());
         mix_bytes(
             &mut h,
             &(self.shulkds.dashboard.active_slot.unwrap_or(usize::MAX) as u64).to_le_bytes(),

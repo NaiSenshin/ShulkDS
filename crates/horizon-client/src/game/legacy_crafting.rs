@@ -2117,7 +2117,45 @@ impl Game<'_> {
         (!a_ok, !b_ok, !a_ok || !b_ok)
     }
 
-    fn execute_merchant_trade(&mut self, offer_idx: usize, trade_all: bool) {
+    fn deposit_carried_to_player_inv(&mut self) {
+        for _ in 0..36 {
+            let Some(carried) = self.carried.clone() else {
+                break;
+            };
+            let max_s = self
+                .items()
+                .get(&carried.item)
+                .map_or(64, |i| i.max_stack)
+                .max(1);
+            let dest = (0..9)
+                .rev()
+                .chain((9..36).rev())
+                .find(|&s| {
+                    self.slot_view(s).as_ref().is_some_and(|ex| {
+                        ex.same_item_same_components(&carried) && ex.count < max_s
+                    })
+                })
+                .or_else(|| {
+                    (0..9)
+                        .rev()
+                        .chain((9..36).rev())
+                        .find(|&s| self.slot_view(s).is_none())
+                });
+            let Some(dest) = dest else {
+                break;
+            };
+            let prev_count = carried.count;
+            self.menu_click(Some(dest), 0, MenuInput::Pickup);
+            if self.carried.as_ref().is_some_and(|c| c.count >= prev_count) {
+                break;
+            }
+        }
+    }
+
+    fn execute_merchant_trade(&mut self, offer_idx: usize) {
+        if self.carried.is_some() {
+            return;
+        }
         let Some(offer) = self
             .station
             .as_ref()
@@ -2151,24 +2189,38 @@ impl Game<'_> {
         if !self.can_fit_in_player_inv(&offer.result) && !frees_inv_slot {
             return;
         }
-        let reps = if trade_all && self.remote.is_none() {
-            64
-        } else {
-            1
+        let prev_hint = self
+            .station
+            .as_ref()
+            .and_then(|s| s.merchant.as_ref())
+            .map(|m| m.session.selection_hint);
+        self.try_move_items(offer_idx);
+        let result_ready = self.slot_view(STATION_RESULT).as_ref().is_some_and(|res| {
+            res.same_item_same_components(&offer.result) && res.count == offer.result.count
+        });
+        if self.remote.is_some() && (prev_hint != Some(offer_idx) || !result_ready) {
+            self.menu_session(|menu, env, _| {
+                menu.merchant_select(env, offer_idx);
+                Some(true)
+            });
+        }
+        let Some(res) = self.slot_view(STATION_RESULT) else {
+            return;
         };
-        let mut traded = false;
-        for step in 0..reps {
-            self.try_move_items(offer_idx);
-            if self.remote.is_none() || step > 0 {
-                let Some(res) = self.slot_view(STATION_RESULT) else {
-                    break;
-                };
-                if !self.can_fit_in_player_inv(&res) {
-                    break;
-                }
-            }
-            self.menu_click(Some(STATION_RESULT), 0, MenuInput::QuickMove);
-            traded = true;
+        if !self.can_fit_in_player_inv(&res) {
+            return;
+        }
+        // Always take exactly one trade per press (never QuickMove's trade-all loop).
+        self.menu_click(Some(STATION_RESULT), 0, MenuInput::Pickup);
+        let traded = self.carried.is_some();
+        self.deposit_carried_to_player_inv();
+        // Return any leftover payment items from hidden station input slots back into
+        // the player's inventory so they stay visible in the preview inventory grid.
+        if self.slot_view(STATION_INPUT).is_some() {
+            self.menu_click(Some(STATION_INPUT), 0, MenuInput::QuickMove);
+        }
+        if self.slot_view(STATION_INPUT + 1).is_some() {
+            self.menu_click(Some(STATION_INPUT + 1), 0, MenuInput::QuickMove);
         }
         if traded {
             self.audio.play_button_click();
@@ -2194,7 +2246,7 @@ impl Game<'_> {
             return false;
         }
         self.sync_legacy_crafting_session();
-        self.tick_legacy_hold_craft(TabFilter::Merchant);
+        self.legacy_crafting.hold = None;
         let Some((ox, oy)) = self.legacy_screen_origin(batch) else {
             return false;
         };
@@ -2422,6 +2474,85 @@ impl Game<'_> {
             let cost_b = offer.cost_b();
             let ax = ox + 17.0;
             let ay = oy + 79.0 + if cost_b.is_some() { 35.0 } else { 51.0 };
+
+            // Display selected trade result name & enchantments in the top of the trade recess
+            // so D-Pad, touch, and mouse users can always inspect enchanted items & books.
+            {
+                let result_name = self.stack_hover_name(&offer.result);
+                let enchants = self.stack_enchantment_display(&offer.result);
+                let atlas = &self.gui.atlas;
+                let measure = |s: &str| HudBatch::text_width(atlas, s);
+                let max_w = 104.0f32;
+                let title_col = rgba(64, 64, 64, 255);
+                if enchants.is_empty() {
+                    let (fitted, rw, ns) =
+                        super::stations::fit_scaled_line(&result_name, max_w, 0.78, 1.0, &measure);
+                    let tx = ox + 12.0 + ((110.0 - rw * ns) * 0.5).floor();
+                    let ty = if cost_b.is_some() {
+                        oy + 87.0
+                    } else {
+                        oy + 92.0
+                    };
+                    batch.text_scaled(atlas, &fitted, tx, ty, ns, title_col, false);
+                } else {
+                    let max_s = if cost_b.is_some() { 0.84f32 } else { 0.90f32 };
+                    let (fitted, rw, ns) = super::stations::fit_scaled_line(
+                        &result_name,
+                        max_w,
+                        0.70,
+                        max_s,
+                        &measure,
+                    );
+                    let name_y = oy + 82.0;
+                    let tx = ox + 12.0 + ((110.0 - rw * ns) * 0.5).floor();
+                    batch.text_scaled(atlas, &fitted, tx, name_y, ns, title_col, false);
+
+                    let has_b = cost_b.is_some();
+                    let max_lines = if has_b { 3 } else { 4 };
+                    let (base_es, step) = if has_b {
+                        if enchants.len() <= 2 {
+                            (0.72f32, 8.0f32)
+                        } else {
+                            (0.64f32, 6.8f32)
+                        }
+                    } else if enchants.len() <= 3 {
+                        (0.78f32, 8.8f32)
+                    } else {
+                        (0.70f32, 7.6f32)
+                    };
+                    let es = if enchants.len() == 1 {
+                        let w1 = measure(&enchants[0].0).max(1.0);
+                        (max_w / w1).clamp(0.56, base_es)
+                    } else {
+                        base_es
+                    };
+                    let normal_col = rgba(74, 34, 138, 255);
+                    let curse_col = rgba(170, 0, 0, 255);
+                    let lines = super::stations::pack_enchantment_lines(
+                        &enchants,
+                        max_w / es,
+                        max_lines,
+                        true,
+                        normal_col,
+                        curse_col,
+                        &measure,
+                    );
+                    let ench_y0 = name_y + 8.0 * ns + 2.0;
+                    for (idx, segs) in lines.iter().enumerate() {
+                        let ly = ench_y0 + idx as f32 * step;
+                        if ly + 8.0 * es > ay - 1.0 {
+                            break;
+                        }
+                        let joined: String = segs.iter().map(|(s, _)| s.as_str()).collect();
+                        let lw = measure(&joined);
+                        let lx = ox + 12.0 + ((110.0 - lw * es) * 0.5).floor();
+                        super::stations::draw_enchantment_segments(
+                            batch, atlas, segs, lx, ly, es, false,
+                        );
+                    }
+                }
+            }
+
             self.legacy_icon_holder(batch, ax, ay, 27.0, warn_a, false);
             self.draw_legacy_item_in_box(batch, &cost_a, ax, ay, 27.0, 1.0);
             if warn_a {
@@ -2576,11 +2707,9 @@ impl Game<'_> {
             {
                 if i != selected {
                     self.legacy_crafting.merchant_selected = i;
-                    self.try_move_items(real_idx);
                     self.audio.play_button_click();
                 } else {
-                    self.execute_merchant_trade(real_idx, self.has_shift_down());
-                    self.arm_legacy_hold_craft(TabFilter::Merchant);
+                    self.execute_merchant_trade(real_idx);
                 }
                 return true;
             }
@@ -2594,8 +2723,7 @@ impl Game<'_> {
             && my < oy + 157.0
             && let Some(&real_idx) = order.get(offset + selected)
         {
-            self.execute_merchant_trade(real_idx, self.has_shift_down());
-            self.arm_legacy_hold_craft(TabFilter::Merchant);
+            self.execute_merchant_trade(real_idx);
             return true;
         }
 
@@ -2847,12 +2975,12 @@ impl Game<'_> {
                         }
                         true
                     }
-                    KeyCode::Enter | KeyCode::NumpadEnter if len > 0 => {
+                    KeyCode::Enter | KeyCode::NumpadEnter if len > 0 && !event.repeat => {
                         let idx = (self.legacy_crafting.merchant_offset
                             + self.legacy_crafting.merchant_selected)
                             .min(len - 1);
                         if let Some(&real_idx) = order.get(idx) {
-                            self.execute_merchant_trade(real_idx, self.has_shift_down());
+                            self.execute_merchant_trade(real_idx);
                         }
                         true
                     }
@@ -3073,7 +3201,7 @@ impl Game<'_> {
                             + self.legacy_crafting.merchant_selected)
                             .min(len - 1);
                         if let Some(&real_idx) = order.get(idx) {
-                            self.execute_merchant_trade(real_idx, !matches!(button, Button::South));
+                            self.execute_merchant_trade(real_idx);
                         }
                     }
                     true
