@@ -1,15 +1,11 @@
-ShulkDS `v1.0.8` fixes the Grindstone movement freeze, Stonecutter stack crafting, Shulker Box slot alignment, villager discount display, offhand animal attraction, and Mooshroom mushroom flickering.
+## ShulkDS v1.0.8
 
-> **Disclaimer:** ShulkDS is an independent, unofficial dual-screen fork built on Horizon and Starling; all vanilla gameplay mechanics remain unchanged.
-
-## Highlights
-
-- **Grindstone Freeze & Save Fix:** Interacting with slots inside a Grindstone no longer breaks player movement or prevents saving on exit.
-- **Single-Item Stonecutter Crafting:** Normal taps, clicks, and controller A presses in the Stonecutter now craft one operation at a time instead of consuming the entire stack.
-- **Shulker Box Slot Alignment:** Shulker Box and player inventory items now sit centered inside their Legacy slot boxes without overlapping the inventory header.
-- **Villager Discounts & Trade Tooltips:** Villager trading now shows crossed-out original prices next to discounted prices, sharper single-enchant book labels, and tipped arrow or potion effects.
-- **Offhand Animal Attraction:** Breeding animals now follow players holding suitable food in their offhand.
-- **Mooshroom Mushroom Flicker Fix:** Mushrooms on Mooshrooms no longer flicker from overlapping faces in real time.
+- Grindstone: Fixed an empty menu data access that could disrupt movement and saving after interacting with its slots.
+- Stonecutter: A normal tap, click, or controller A press now crafts one result.
+- Shulker Box: Corrected the three-row Legacy screen size and slot positions for both local and server menus.
+- Villager trading: Shows the original price crossed out beside a discounted price. Trade previews now fit enchantment labels and potion or tipped-arrow effects within the panel.
+- Animal attraction: Animals can recognize suitable breeding food in the player’s offhand.
+- Mooshrooms: Corrected face culling on their mushrooms to prevent flicker.
 
 ## Install
 
