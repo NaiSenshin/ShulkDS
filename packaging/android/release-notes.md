@@ -18,5 +18,5 @@ ShulkDS `v1.0.8` fixes the Grindstone movement freeze, Stonecutter stack craftin
 ## SHA-256
 
 ```text
-SHA256_PLACEHOLDER  shulkds-1.0.8-arm64-v8a.apk
+eb9da91f7499727a2981c0dc96fd4b1076d5166cb1848364e2887d6c80f6417e  shulkds-1.0.8-arm64-v8a.apk
 ```
