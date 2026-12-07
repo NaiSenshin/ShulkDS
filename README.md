@@ -1,5 +1,5 @@
 <p align="center">
-  <a href="https://github.com/NaiSenshin/ShulkDS/releases/latest"><img src="https://img.shields.io/github/v/release/NaiSenshin/ShulkDS?color=6B428A&label=ShulkDS" alt="ShulkDS latest release"></a>
+  <a href="https://github.com/NaiSenshin/ShulkDS/releases/latest"><img src="https://img.shields.io/github/v/release/NaiSenshin/ShulkDS?color=6B428A&amp;label=ShulkDS&amp;v=1.0.8" alt="ShulkDS latest release"></a>
   <a href="https://github.com/NaiSenshin/ShulkDS/releases"><img src="https://img.shields.io/github/downloads/NaiSenshin/ShulkDS/total?color=4E357C&label=downloads" alt="Downloads"></a>
   <img src="https://img.shields.io/badge/Minecraft-Java%2026.3-5D9C3F" alt="Minecraft Java 26.3">
   <img src="https://img.shields.io/badge/Rust-stable-B7410E?logo=rust&logoColor=white" alt="Rust">
@@ -40,7 +40,7 @@ Known issues and planned features have moved to the [ShulkDS Discord](https://sh
 
 ## Install
 
-1. Download **`shulkds-1.0.3-arm64-v8a.apk`** from [Releases](https://github.com/NaiSenshin/ShulkDS/releases/latest).
+1. Download **`shulkds-1.0.8-arm64-v8a.apk`** from [Releases](https://github.com/NaiSenshin/ShulkDS/releases/latest).
    - Updating from `v1.0.0`, `v1.0.1`, or `v1.0.2`: install the new APK right over your current install, or accept the in-game update prompt.
    - Updating from an older `0.8.0` test build: uninstall `0.8.0` first. Your worlds and settings in `/sdcard/ShulkDS` will stay intact.
 2. Open ShulkDS, allow storage access if prompted, and sign in with a Microsoft account that owns *Minecraft: Java Edition* so it can download your game files.
