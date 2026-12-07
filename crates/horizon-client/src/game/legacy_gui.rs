@@ -643,6 +643,11 @@ impl Game<'_> {
         }
     }
 
+    fn legacy_chest_rows(&self) -> Option<usize> {
+        self.chest_rows()
+            .or_else(|| self.shulker_box_open().then_some(3))
+    }
+
     /// Exact Legacy4J HD panel dimensions `(width, height)` for centering & bounds.
     pub(super) fn legacy_screen_dimensions(&self) -> Option<(f32, f32)> {
         if !self.use_legacy_inventory_layout() {
@@ -669,14 +674,14 @@ impl Game<'_> {
         if self.mount_active() {
             return Some((215.0, 203.0));
         }
-        if let Some(rows) = self.chest_rows() {
+        if let Some(rows) = self.legacy_chest_rows() {
             if self.machine_screen() == Some(super::machines::Screen::Hopper) {
                 return Some((215.0, 165.0));
             }
             if self.machine_screen().is_some() {
                 return Some((215.0, 207.0));
             }
-            return Some((215.0, 207.0 + (rows as f32 - 3.0) * 21.0));
+            return Some(legacy_chest_dimensions(rows));
         }
         match self.container_kind() {
             Some(horizon_client::containers::BlockEntity::Furnace(_)) => Some((214.0, 215.0)),
@@ -906,25 +911,10 @@ impl Game<'_> {
             };
         }
 
-        if let Some(rows) = self.chest_rows() {
-            let y_diff = (rows as f32 - 3.0) * 21.0;
-            return match i {
-                0..9 => Some(center_16(14.0 + i as f32 * 21.0, 177.0 + y_diff, 21.0)),
-                9..36 => Some(center_16(
-                    14.0 + ((i - 9) % 9) as f32 * 21.0,
-                    107.0 + ((i - 9) / 9) as f32 * 21.0 + y_diff,
-                    21.0,
-                )),
-                300..500 => {
-                    let idx = i - 300;
-                    Some(center_16(
-                        14.0 + (idx % 9) as f32 * 21.0,
-                        26.0 + (idx / 9) as f32 * 21.0,
-                        21.0,
-                    ))
-                }
-                _ => None,
-            };
+        if let Some(rows) = self.legacy_chest_rows()
+            && let Some(pos) = legacy_chest_slot_position(rows, i)
+        {
+            return Some(pos);
         }
 
         match self.container_kind() {
@@ -972,5 +962,48 @@ impl Game<'_> {
                 _ => None,
             },
         }
+    }
+}
+
+fn legacy_chest_dimensions(rows: usize) -> (f32, f32) {
+    (215.0, 207.0 + (rows as f32 - 3.0) * 21.0)
+}
+
+fn legacy_chest_slot_position(rows: usize, i: usize) -> Option<(f32, f32)> {
+    let center_16 = |x: f32, y: f32, sz: f32| (x + (sz - 16.0) * 0.5, y + (sz - 16.0) * 0.5);
+    let y_diff = (rows as f32 - 3.0) * 21.0;
+    match i {
+        0..9 => Some(center_16(14.0 + i as f32 * 21.0, 177.0 + y_diff, 21.0)),
+        9..36 => Some(center_16(
+            14.0 + ((i - 9) % 9) as f32 * 21.0,
+            107.0 + ((i - 9) / 9) as f32 * 21.0 + y_diff,
+            21.0,
+        )),
+        300..500 => {
+            let idx = i - 300;
+            Some(center_16(
+                14.0 + (idx % 9) as f32 * 21.0,
+                26.0 + (idx / 9) as f32 * 21.0,
+                21.0,
+            ))
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_shulker_3_row_dimensions_and_slots_match_drawn_grid() {
+        assert_eq!(legacy_chest_dimensions(3), (215.0, 207.0));
+        // Container slots 300..327 center inside 21x21 grid at (14, 26).
+        assert_eq!(legacy_chest_slot_position(3, 300), Some((16.5, 28.5)));
+        assert_eq!(legacy_chest_slot_position(3, 326), Some((184.5, 70.5)));
+        // Main inventory 9..36 starts at (14, 107) and hotbar 0..9 at (14, 177).
+        assert_eq!(legacy_chest_slot_position(3, 9), Some((16.5, 109.5)));
+        assert_eq!(legacy_chest_slot_position(3, 0), Some((16.5, 179.5)));
+        assert_eq!(legacy_chest_slot_position(3, 8), Some((184.5, 179.5)));
     }
 }

@@ -129,15 +129,7 @@ impl Game<'_> {
         {
             // createResult runs when the inputs change (or a rename): a click
             // elsewhere must not hand the hooks their own result again.
-            let result_slot = match gs.kind {
-                StationKind::Anvil | StationKind::Grindstone => Some(2),
-                StationKind::Smithing => Some(3),
-                _ => None,
-            };
-            let before = result_slot.map(|r| {
-                let slots: Vec<_> = (0..=r).map(|s| gs.menu.slot(s).cloned()).collect();
-                (slots, gs.menu.data[0])
-            });
+            let before = station_result_snapshot(&gs.menu, station_result_slot(gs.kind));
             let mut undo = None;
             let hook = gs.menu.anvil_hook;
             self.guest_menu_op(host, gi, &mut gs.menu, |menu, env| {
@@ -166,14 +158,7 @@ impl Game<'_> {
                 }
             }
             // A cancelled take runs no createResult: the inputs are untouched.
-            let recomputed = !cancelled
-                && before.is_some_and(|(slots, cost)| {
-                    cost != gs.menu.data[0]
-                        || slots
-                            .iter()
-                            .enumerate()
-                            .any(|(s, b)| gs.menu.slot(s) != b.as_ref())
-                });
+            let recomputed = !cancelled && station_result_recomputed(&gs.menu, before);
             if recomputed && gs.kind == StationKind::Anvil {
                 let guest = &host.hub.guests[gi];
                 let (uuid, name) = (guest.uuid, guest.name.clone());
@@ -876,4 +861,70 @@ pub(super) fn station_inputs(gs: &GuestStation) -> Vec<ItemStack> {
     menu_of(gs.kind)
         .map(|(_, _, inputs)| inputs.filter_map(|s| gs.menu.slot(s).cloned()).collect())
         .unwrap_or_default()
+}
+
+fn station_result_slot(kind: StationKind) -> Option<usize> {
+    match kind {
+        StationKind::Anvil | StationKind::Grindstone => Some(2),
+        StationKind::Smithing => Some(3),
+        _ => None,
+    }
+}
+
+fn menu_cost_data(menu: &Menu) -> i32 {
+    menu.data.first().copied().unwrap_or(0)
+}
+
+fn station_result_snapshot(
+    menu: &Menu,
+    result_slot: Option<usize>,
+) -> Option<(Vec<Option<ItemStack>>, i32)> {
+    result_slot.map(|r| {
+        let slots = (0..=r).map(|s| menu.slot(s).cloned()).collect();
+        (slots, menu_cost_data(menu))
+    })
+}
+
+fn station_result_recomputed(menu: &Menu, before: Option<(Vec<Option<ItemStack>>, i32)>) -> bool {
+    before.is_some_and(|(slots, cost)| {
+        cost != menu_cost_data(menu)
+            || slots
+                .iter()
+                .enumerate()
+                .any(|(s, b)| menu.slot(s) != b.as_ref())
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn grindstone_snapshot_handles_empty_menu_data() {
+        let menu = Menu::new(Kind::Grindstone);
+        assert!(menu.data.is_empty());
+
+        let result_slot = station_result_slot(StationKind::Grindstone);
+        assert_eq!(result_slot, Some(2));
+
+        let before = station_result_snapshot(&menu, result_slot);
+        assert!(before.is_some());
+        assert!(!station_result_recomputed(&menu, before));
+
+        let changed_before = Some((
+            vec![Some(ItemStack::new("minecraft:iron_sword", 1)), None, None],
+            0,
+        ));
+        assert!(station_result_recomputed(&menu, changed_before));
+    }
+
+    #[test]
+    fn anvil_recomputed_tracks_cost_data_change() {
+        let mut menu = Menu::new(Kind::Anvil);
+        let before = station_result_snapshot(&menu, station_result_slot(StationKind::Anvil));
+        assert!(!station_result_recomputed(&menu, before.clone()));
+
+        menu.set_data(0, 5);
+        assert!(station_result_recomputed(&menu, before));
+    }
 }

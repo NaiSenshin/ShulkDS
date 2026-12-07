@@ -19,14 +19,22 @@ fn carried_block_matrix(base: glam::Mat4) -> glam::Mat4 {
 }
 
 /// Drops the quads of `out[first..]` whose face normal points away from the eye, which
-/// is the origin of camera-relative vertices. Each quad is four vertices carrying its
-/// face normal in `Vertex::normal`, as `block_model_vertices` writes for diffuse faces.
+/// is the origin of camera-relative vertices. Uses the quad's geometric normal so rotated
+/// cross models (mushrooms, flowers) keep only the front-facing coplanar side at all angles.
 fn cull_back_quads(out: &mut Vec<Vertex>, first: usize) {
     let mut kept = first;
     for quad in (first..out.len()).step_by(4) {
         let vertices = &out[quad..quad + 4];
-        let n = vertices[0].normal;
-        let normal = glam::Vec3::new(f32::from(n[0]), f32::from(n[1]), f32::from(n[2]));
+        let p0 = glam::Vec3::from_array(vertices[0].pos);
+        let p1 = glam::Vec3::from_array(vertices[1].pos);
+        let p2 = glam::Vec3::from_array(vertices[2].pos);
+        let geom = (p1 - p0).cross(p2 - p0);
+        let normal = if geom.length_squared() > 1.0e-12 {
+            geom
+        } else {
+            let n = vertices[0].normal;
+            glam::Vec3::new(f32::from(n[0]), f32::from(n[1]), f32::from(n[2]))
+        };
         let centre = vertices.iter().fold(glam::Vec3::ZERO, |sum, v| {
             sum + glam::Vec3::from_array(v.pos)
         }) * 0.25;
@@ -269,7 +277,9 @@ impl Game<'_> {
             "minecraft:wildflowers" | "minecraft:pink_petals"
         );
         let t = antenna_block_matrix(head, flowerbeds);
+        let first = out.len();
         self.block_model_vertices(state, 42, t, light, true, out);
+        cull_back_quads(out, first);
     }
     /// `IronGolemFlowerLayer`: the poppy in the right arm while the golem
     /// offers it (`getOfferFlowerTick() > 0`), drawn with `NO_OVERLAY`.
@@ -302,7 +312,9 @@ impl Game<'_> {
             * Mat4::from_scale(Vec3::splat(0.5))
             * Mat4::from_rotation_x((-90.0f32).to_radians())
             * Mat4::from_translation(Vec3::splat(-0.5));
+        let first = out.len();
         self.block_model_vertices(state, 42, t, light, true, out);
+        cull_back_quads(out, first);
     }
     /// `SnowGolemHeadLayer` and `MushroomCowMushroomLayer`: the carved pumpkin
     /// on a snow golem's head, and the mushrooms on an adult mooshroom's back
@@ -369,6 +381,7 @@ impl Game<'_> {
         for t in transforms {
             let start = out.len();
             self.block_model_vertices(state, 0, t, light, true, out);
+            cull_back_quads(out, start);
             for vertex in &mut out[start..] {
                 vertex.layer = overlay;
             }
@@ -778,5 +791,43 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn cull_back_quads_keeps_only_front_coplanar_cross_face() {
+        let vertex = |pos: [f32; 3], normal: [i8; 4]| Vertex {
+            pos,
+            uv: [0.0; 2],
+            layer: 0,
+            color: u32::MAX,
+            light: 0,
+            normal,
+            glint_uv: [0.0; 2],
+        };
+        // 45-degree diagonal cross blade positioned at (+3, 0, 0) from the eye,
+        // with snapped cardinal normals +/-Z (zero dot with +X) and opposite windings.
+        let p = [
+            [2.5, 1.0, -0.5],
+            [2.5, 0.0, -0.5],
+            [3.5, 0.0, 0.5],
+            [3.5, 1.0, 0.5],
+        ];
+        // Front face (+Z/-X normal: (-0.707, 0, +0.707), faces the eye at origin).
+        let front_n = [0, 0, 127, 127];
+        // Back face (+X/-Z normal: (+0.707, 0, -0.707), faces away from the eye).
+        let back_n = [0, 0, -127, 127];
+        let mut out = vec![
+            vertex(p[0], front_n),
+            vertex(p[1], front_n),
+            vertex(p[2], front_n),
+            vertex(p[3], front_n),
+            vertex(p[3], back_n),
+            vertex(p[2], back_n),
+            vertex(p[1], back_n),
+            vertex(p[0], back_n),
+        ];
+        cull_back_quads(&mut out, 0);
+        assert_eq!(out.len(), 4);
+        assert_eq!(out[0].normal, front_n);
     }
 }

@@ -5,7 +5,9 @@ use super::{
     Game, Screen,
     stations::{INPUT as STATION_INPUT, RESULT as STATION_RESULT},
 };
+use horizon_client::brewing;
 use horizon_client::hud::{HudBatch, rgba};
+use horizon_client::item_tooltip::TooltipDisplay;
 use horizon_client::items::ItemStack;
 use horizon_client::menu::Input as MenuInput;
 use horizon_client::merchant::MerchantOffer;
@@ -333,6 +335,75 @@ fn promote_and_sort_merchant_offers(
     let mut order: Vec<usize> = (0..len).collect();
     order.sort_by_key(|idx| rank.get(idx).map_or((1u8, 0), |&r| (0u8, r)));
     order
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct MerchantDiscountLayout {
+    old_x: f32,
+    old_y: f32,
+    old_scale: f32,
+    new_x: f32,
+    new_y: f32,
+    new_scale: f32,
+    strike_x: f32,
+    strike_y: f32,
+    strike_w: f32,
+    strike_h: f32,
+}
+
+fn legacy_merchant_discount_layout(
+    ax: f32,
+    ay: f32,
+    old_raw_w: f32,
+    new_raw_w: f32,
+) -> MerchantDiscountLayout {
+    let new_scale = 1.25f32;
+    let old_scale = 1.0f32;
+    let new_w = new_raw_w * new_scale;
+    let old_w = old_raw_w * old_scale;
+    let new_x = (ax + 25.5 - new_w).floor();
+    let new_y = ay + 14.5;
+    let old_x = (new_x - 3.0 - old_w).floor().max(ax - 3.0);
+    let old_y = new_y + 1.0;
+    MerchantDiscountLayout {
+        old_x,
+        old_y,
+        old_scale,
+        new_x,
+        new_y,
+        new_scale,
+        strike_x: old_x - 1.0,
+        strike_y: old_y + 3.0,
+        strike_w: old_w + 2.0,
+        strike_h: 2.0,
+    }
+}
+
+fn legacy_merchant_detail_metrics(
+    count: usize,
+    has_cost_b: bool,
+    single_raw_w: Option<f32>,
+    max_w: f32,
+) -> (usize, f32, f32) {
+    let max_lines = if has_cost_b { 3 } else { 4 };
+    let (base_es, step) = if has_cost_b {
+        match count {
+            0..=1 => (0.82f32, 8.4f32),
+            2 => (0.74f32, 8.2f32),
+            _ => (0.66f32, 7.0f32),
+        }
+    } else {
+        match count {
+            0..=1 => (0.88f32, 9.0f32),
+            2..=3 => (0.78f32, 9.0f32),
+            _ => (0.70f32, 7.6f32),
+        }
+    };
+    let es = match single_raw_w {
+        Some(w1) if count == 1 => (max_w / w1.max(1.0)).clamp(0.56, base_es),
+        _ => base_es,
+    };
+    (max_lines, es, step)
 }
 
 impl Game<'_> {
@@ -1852,6 +1923,9 @@ impl Game<'_> {
     }
 
     fn execute_stonecut(&mut self, recipe_idx: usize, craft_all: bool) {
+        if !craft_all && self.carried.is_some() {
+            return;
+        }
         let Some(recipe) = self
             .stations()
             .recipes
@@ -1868,6 +1942,9 @@ impl Game<'_> {
             .filter(|st| recipe.input.items.contains(&*st.item));
 
         let chosen_item = if let Some(st) = input_in_slot {
+            if !craft_all && !self.can_fit_in_player_inv(&recipe.result) {
+                return;
+            }
             st.item.to_string()
         } else {
             let Some(inv_slot) = (0..36).find(|&i| {
@@ -1877,11 +1954,21 @@ impl Game<'_> {
             }) else {
                 return;
             };
+            let inv_count = self.inventory[inv_slot].as_ref().map_or(0, |st| st.count);
+            let station_empty = self.station.as_ref().is_none_or(|s| s.inputs[0].is_none());
+            if !craft_all
+                && !stonecut_single_fits(
+                    self.can_fit_in_player_inv(&recipe.result),
+                    station_empty && inv_count == 1,
+                )
+            {
+                return;
+            }
             let item_name = self.inventory[inv_slot]
                 .as_ref()
                 .map(|s| s.item.to_string())
                 .unwrap_or_default();
-            if self.station.as_ref().is_some_and(|s| s.inputs[0].is_some()) {
+            if !station_empty {
                 self.menu_click(Some(STATION_INPUT), 0, MenuInput::QuickMove);
             }
             self.menu_click(Some(inv_slot), 0, MenuInput::QuickMove);
@@ -1897,27 +1984,51 @@ impl Game<'_> {
             .filter(|r| r.input.items.contains(chosen_item.as_str()))
             .count();
 
-        let mut taken = false;
-        let flag = &mut taken;
+        let mut selected = false;
+        let mut send_button = false;
+        let flag = &mut selected;
+        let send = &mut send_button;
         self.menu_session(|menu, env, _| {
-            *flag = menu.button(env, btn_idx as i32);
-            Some(*flag)
+            if menu.data.first().copied() == Some(btn_idx as i32)
+                && menu.slot(STATION_RESULT).is_some()
+            {
+                *flag = true;
+                None
+            } else {
+                *flag = menu.button(env, btn_idx as i32);
+                *send = *flag;
+                Some(*flag)
+            }
         });
-        if !taken {
+        if !selected {
             return;
         }
-        self.remote_station_button(btn_idx as i32);
-        let reps = if craft_all { 64 } else { 1 };
+        if send_button {
+            self.remote_station_button(btn_idx as i32);
+        }
         let mut crafted_any = false;
-        for _ in 0..reps {
-            let Some(res) = self.slot_view(STATION_RESULT) else {
-                break;
-            };
-            if !self.can_fit_in_player_inv(&res) {
-                break;
+        if craft_all {
+            for _ in 0..64 {
+                let Some(res) = self.slot_view(STATION_RESULT) else {
+                    break;
+                };
+                if !self.can_fit_in_player_inv(&res) {
+                    break;
+                }
+                self.menu_click(Some(STATION_RESULT), 0, MenuInput::QuickMove);
+                crafted_any = true;
             }
-            self.menu_click(Some(STATION_RESULT), 0, MenuInput::QuickMove);
-            crafted_any = true;
+        } else if let Some(res) = self.slot_view(STATION_RESULT)
+            && self.can_fit_in_player_inv(&res)
+        {
+            // Craft one item per click/tap/A press instead of QuickMove's craft-all loop,
+            // then return leftover input so it stays visible in the preview inventory grid.
+            self.menu_click(Some(STATION_RESULT), 0, MenuInput::Pickup);
+            crafted_any = self.carried.is_some();
+            self.deposit_carried_to_player_inv();
+            if self.slot_view(STATION_INPUT).is_some() {
+                self.menu_click(Some(STATION_INPUT), 0, MenuInput::QuickMove);
+            }
         }
         if crafted_any {
             self.station_sound("minecraft:ui.stonecutter.take_result");
@@ -2241,6 +2352,97 @@ impl Game<'_> {
         order
     }
 
+    fn legacy_merchant_trade_details(&self, stack: &ItemStack) -> (Vec<(String, bool)>, u32, u32) {
+        let enchants = self.stack_enchantment_display(stack);
+        if !enchants.is_empty() {
+            return (enchants, rgba(74, 34, 138, 255), rgba(170, 0, 0, 255));
+        }
+        let display = TooltipDisplay::for_stack(stack);
+        if display.shows("minecraft:potion_contents")
+            && (stack.item.ends_with("potion") || &*stack.item == "minecraft:tipped_arrow")
+            && stack
+                .potion()
+                .and_then(brewing::potion)
+                .is_some_and(|def| !def.effects.is_empty())
+        {
+            let scale = match &*stack.item {
+                "minecraft:lingering_potion" => 0.25,
+                "minecraft:tipped_arrow" => 0.125,
+                _ => 1.0,
+            };
+            let lines: Vec<(String, bool)> =
+                brewing::tooltip(stack.potion(), scale, &|k| self.pack.names.display_get(k))
+                    .into_iter()
+                    .map(|(text, cat)| (text, cat == brewing::Category::Harmful))
+                    .collect();
+            if !lines.is_empty() {
+                return (lines, rgba(38, 56, 160, 255), rgba(170, 0, 0, 255));
+            }
+        }
+        (Vec::new(), rgba(74, 34, 138, 255), rgba(170, 0, 0, 255))
+    }
+
+    fn draw_legacy_merchant_cost_a(
+        &self,
+        batch: &mut HudBatch,
+        base_a: &ItemStack,
+        cost_a: &ItemStack,
+        ax: f32,
+        ay: f32,
+    ) {
+        if base_a.count == cost_a.count {
+            self.draw_legacy_item_in_box(batch, cost_a, ax, ay, 27.0, 1.0);
+            return;
+        }
+        // Draw the payment icon cleanly without a count, then render the crossed-out base
+        // price beside the modified price (including explicit "1" when reduced to 1).
+        self.draw_legacy_item_in_box(
+            batch,
+            &ItemStack {
+                count: 1,
+                ..cost_a.clone()
+            },
+            ax,
+            ay,
+            27.0,
+            1.0,
+        );
+        let old_str = base_a.count.to_string();
+        let new_str = cost_a.count.to_string();
+        let atlas = &self.gui.atlas;
+        let old_raw_w = (HudBatch::text_width(atlas, &old_str) - 1.0).max(1.0);
+        let new_raw_w = (HudBatch::text_width(atlas, &new_str) - 1.0).max(1.0);
+        let layout = legacy_merchant_discount_layout(ax, ay, old_raw_w, new_raw_w);
+        batch.text_scaled(
+            atlas,
+            &old_str,
+            layout.old_x,
+            layout.old_y,
+            layout.old_scale,
+            rgba(210, 210, 210, 255),
+            true,
+        );
+        blit_sprite(
+            batch,
+            atlas,
+            "gui/sprites/container/villager/discount_strikethrough",
+            layout.strike_x,
+            layout.strike_y,
+            layout.strike_w,
+            layout.strike_h,
+            u32::MAX,
+        );
+        batch.text_scaled(
+            atlas,
+            &new_str,
+            layout.new_x,
+            layout.new_y,
+            layout.new_scale,
+            u32::MAX,
+            true,
+        );
+    }
+
     pub(super) fn draw_legacy_merchant(&mut self, batch: &mut HudBatch) -> bool {
         if !self.legacy_merchant_open() {
             return false;
@@ -2470,21 +2672,23 @@ impl Game<'_> {
         );
         if let Some(offer) = sel_offer {
             let (warn_a, warn_b, warn_res) = self.merchant_offer_craftable(offer, &counts);
+            let base_a = offer.base_cost_a.stack.clone();
             let cost_a = offer.cost_a(self.items());
             let cost_b = offer.cost_b();
             let ax = ox + 17.0;
             let ay = oy + 79.0 + if cost_b.is_some() { 35.0 } else { 51.0 };
 
-            // Display selected trade result name & enchantments in the top of the trade recess
-            // so D-Pad, touch, and mouse users can always inspect enchanted items & books.
+            // Display selected trade result name & enchantments / potion effects in the top of the
+            // trade recess so D-Pad, touch, and mouse users can inspect deals without hovering.
             {
                 let result_name = self.stack_hover_name(&offer.result);
-                let enchants = self.stack_enchantment_display(&offer.result);
+                let (details, normal_col, alt_col) =
+                    self.legacy_merchant_trade_details(&offer.result);
                 let atlas = &self.gui.atlas;
                 let measure = |s: &str| HudBatch::text_width(atlas, s);
                 let max_w = 104.0f32;
                 let title_col = rgba(64, 64, 64, 255);
-                if enchants.is_empty() {
+                if details.is_empty() {
                     let (fitted, rw, ns) =
                         super::stations::fit_scaled_line(&result_name, max_w, 0.78, 1.0, &measure);
                     let tx = ox + 12.0 + ((110.0 - rw * ns) * 0.5).floor();
@@ -2495,7 +2699,8 @@ impl Game<'_> {
                     };
                     batch.text_scaled(atlas, &fitted, tx, ty, ns, title_col, false);
                 } else {
-                    let max_s = if cost_b.is_some() { 0.84f32 } else { 0.90f32 };
+                    let has_b = cost_b.is_some();
+                    let max_s = if has_b { 0.84f32 } else { 0.90f32 };
                     let (fitted, rw, ns) = super::stations::fit_scaled_line(
                         &result_name,
                         max_w,
@@ -2503,38 +2708,23 @@ impl Game<'_> {
                         max_s,
                         &measure,
                     );
-                    let name_y = oy + 82.0;
+                    let name_y = if has_b { oy + 81.5 } else { oy + 82.0 };
                     let tx = ox + 12.0 + ((110.0 - rw * ns) * 0.5).floor();
                     batch.text_scaled(atlas, &fitted, tx, name_y, ns, title_col, false);
 
-                    let has_b = cost_b.is_some();
-                    let max_lines = if has_b { 3 } else { 4 };
-                    let (base_es, step) = if has_b {
-                        if enchants.len() <= 2 {
-                            (0.72f32, 8.0f32)
-                        } else {
-                            (0.64f32, 6.8f32)
-                        }
-                    } else if enchants.len() <= 3 {
-                        (0.78f32, 8.8f32)
-                    } else {
-                        (0.70f32, 7.6f32)
-                    };
-                    let es = if enchants.len() == 1 {
-                        let w1 = measure(&enchants[0].0).max(1.0);
-                        (max_w / w1).clamp(0.56, base_es)
-                    } else {
-                        base_es
-                    };
-                    let normal_col = rgba(74, 34, 138, 255);
-                    let curse_col = rgba(170, 0, 0, 255);
+                    let (max_lines, es, step) = legacy_merchant_detail_metrics(
+                        details.len(),
+                        has_b,
+                        details.first().map(|(s, _)| measure(s)),
+                        max_w,
+                    );
                     let lines = super::stations::pack_enchantment_lines(
-                        &enchants,
+                        &details,
                         max_w / es,
                         max_lines,
                         true,
                         normal_col,
-                        curse_col,
+                        alt_col,
                         &measure,
                     );
                     let ench_y0 = name_y + 8.0 * ns + 2.0;
@@ -2554,7 +2744,7 @@ impl Game<'_> {
             }
 
             self.legacy_icon_holder(batch, ax, ay, 27.0, warn_a, false);
-            self.draw_legacy_item_in_box(batch, &cost_a, ax, ay, 27.0, 1.0);
+            self.draw_legacy_merchant_cost_a(batch, &base_a, &cost_a, ax, ay);
             if warn_a {
                 self.legacy_warning_icon(batch, ax, ay);
             }
@@ -3273,4 +3463,65 @@ mod tests {
             promote_and_sort_merchant_offers(4, &mut merchant_promoted, |idx| matches!(idx, 2 | 3));
         assert_eq!(order_mid, vec![1, 3, 2, 0]);
     }
+
+    #[test]
+    fn legacy_merchant_discount_layout_keeps_prices_inside_recess_and_non_overlapping() {
+        let ox = 50.0;
+        let oy = 20.0;
+        let ax = ox + 17.0;
+        let ay = oy + 130.0;
+        let recess_left = ox + 12.0;
+        let slot_right = ax + 27.0;
+
+        for (old_w, new_w) in [(5.0, 5.0), (11.0, 5.0), (11.0, 11.0), (11.0, 5.0)] {
+            let l = legacy_merchant_discount_layout(ax, ay, old_w, new_w);
+            assert!(
+                l.old_x >= recess_left,
+                "old price clipped left of recess: {l:?}"
+            );
+            assert!(
+                l.old_x + old_w * l.old_scale < l.new_x,
+                "old and new price overlapped: {l:?}"
+            );
+            assert!(
+                l.new_x + new_w * l.new_scale <= slot_right,
+                "new price overflowed slot: {l:?}"
+            );
+            assert!(l.strike_w > old_w * l.old_scale);
+            assert!(l.strike_y > l.old_y && l.strike_y < l.old_y + 8.0 * l.old_scale);
+        }
+    }
+
+    #[test]
+    fn legacy_merchant_detail_metrics_fit_above_cost_slot() {
+        let oy = 0.0;
+        for has_cost_b in [false, true] {
+            let ay = oy + 79.0 + if has_cost_b { 35.0 } else { 51.0 };
+            let name_y = if has_cost_b { oy + 81.5 } else { oy + 82.0 };
+            let ns = if has_cost_b { 0.84 } else { 0.90 };
+            let ench_y0 = name_y + 8.0 * ns + 2.0;
+            for count in [1usize, 2, 3, 4] {
+                let (max_lines, es, step) =
+                    legacy_merchant_detail_metrics(count, has_cost_b, Some(60.0), 104.0);
+                let drawn = count.min(max_lines);
+                let last_bottom = ench_y0 + (drawn - 1) as f32 * step + 8.0 * es;
+                assert!(
+                    last_bottom <= ay - 1.0,
+                    "details overflowed into cost_a (has_cost_b={has_cost_b}, count={count}): {last_bottom} > {}",
+                    ay - 1.0
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn stonecut_single_fits_prevents_stranding_leftover_input() {
+        assert!(stonecut_single_fits(true, false));
+        assert!(stonecut_single_fits(false, true));
+        assert!(!stonecut_single_fits(false, false));
+    }
+}
+
+fn stonecut_single_fits(inv_has_space: bool, frees_input_slot: bool) -> bool {
+    inv_has_space || frees_input_slot
 }

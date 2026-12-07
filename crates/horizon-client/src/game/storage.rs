@@ -57,7 +57,8 @@ impl Game<'_> {
         if self.shulkds.config.enabled {
             self.shulkds.dashboard.container_open = true;
             self.shulkds.dashboard.container_pos = Some([key.0, key.1, key.2]);
-            self.shulkds.dashboard.active_tab = horizon_client::dual_screen::DashboardTab::Inventory;
+            self.shulkds.dashboard.active_tab =
+                horizon_client::dual_screen::DashboardTab::Inventory;
         } else {
             self.screen = super::Screen::Inventory;
             self.capture(false);
@@ -360,6 +361,15 @@ impl Game<'_> {
             .as_deref()
             .is_some_and(is_shulker_box)
     }
+    pub(super) fn remote_shulker_open(&self) -> bool {
+        self.remote
+            .as_ref()
+            .and_then(|r| r.menu.as_ref())
+            .is_some_and(|m| m.1 == "minecraft:shulker_box")
+    }
+    pub(super) fn shulker_box_open(&self) -> bool {
+        self.container_block_is_shulker() || self.remote_shulker_open()
+    }
     fn container_block(&self) -> Option<std::sync::Arc<str>> {
         let k = self.container?;
         Some(
@@ -413,11 +423,7 @@ impl Game<'_> {
         use horizon_client::hud::rgba;
         let atlas = &self.gui.atlas;
         let grey = rgba(64, 64, 64, 255);
-        if self
-            .container_block()
-            .as_deref()
-            .is_some_and(is_shulker_box)
-        {
+        if self.shulker_box_open() {
             if self.use_legacy_gui() {
                 self.legacy_panel(batch, ox, oy, 215.0, 207.0);
                 self.legacy_slot_grid_sz(batch, ox, oy, 14.0, 26.0, 9, 3, 21.0);
@@ -470,7 +476,14 @@ impl Game<'_> {
             super::screen_info::name_container(|| title.plain());
             batch.text_styled(atlas, &title, ox + 14.0, oy + 11.0, grey, false);
             let inventory = self.translate("container.inventory", "Inventory");
-            batch.text(atlas, &inventory, ox + 14.0, oy + 94.0 + y_diff, grey, false);
+            batch.text(
+                atlas,
+                &inventory,
+                ox + 14.0,
+                oy + 94.0 + y_diff,
+                grey,
+                false,
+            );
             return;
         } else {
             batch.sprite_region(
