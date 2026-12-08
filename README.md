@@ -1,6 +1,6 @@
 <p align="center">
-  <a href="https://github.com/NaiSenshin/ShulkDS/releases/latest"><img src="https://img.shields.io/github/v/release/NaiSenshin/ShulkDS?color=6B428A&amp;label=ShulkDS&amp;v=1.0.8" alt="ShulkDS latest release"></a>
-  <a href="https://github.com/NaiSenshin/ShulkDS/releases"><img src="https://img.shields.io/github/downloads/NaiSenshin/ShulkDS/total?color=4E357C&label=downloads" alt="Downloads"></a>
+  <a href="https://github.com/NaiSenshin/ShulkDS/releases/latest"><img src="https://img.shields.io/badge/ShulkDS-v1.0.8-6B428A" alt="ShulkDS latest release"></a>
+  <a href="https://github.com/NaiSenshin/ShulkDS/releases"><img src="https://img.shields.io/badge/downloads-3.9k-4E357C" alt="Downloads"></a>
   <img src="https://img.shields.io/badge/Minecraft-Java%2026.3-5D9C3F" alt="Minecraft Java 26.3">
   <img src="https://img.shields.io/badge/Rust-stable-B7410E?logo=rust&logoColor=white" alt="Rust">
   <img src="https://img.shields.io/badge/platform-Android%20Dual--Screen-2A2470" alt="Android Dual-Screen">
