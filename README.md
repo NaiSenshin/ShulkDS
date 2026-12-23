@@ -19,14 +19,9 @@ ShulkDS is a dual-screen Android fork of [Horizon](https://github.com/horizon-ru
 > **Disclaimer:** Not an official Minecraft product, and not approved by or associated with Mojang or Microsoft. ShulkDS does not include any Minecraft `.jar` files, assets, or game data. On first launch, sign in with a Microsoft account that owns *Minecraft: Java Edition* and the app will download and set up 26.3 on your device.
 
 <p align="center">
-  <img src="packaging/screenshots/dual_screen.png" alt="ShulkDS on Retroid Pocket Duo" width="600">
-</p>
-
-<p align="center">
-  <img src="packaging/screenshots/gameplay_map.png" alt="ShulkDS gameplay and live minimap" width="290">
+  <img src="packaging/screenshots/main_menu.jpg" alt="ShulkDS dual-screen main menu" width="400">
   &nbsp;&nbsp;
-  <img src="packaging/screenshots/options_quality.png" alt="ShulkDS split-screen options with live preview" width="290">
-  &nbsp;&nbsp;
+  <img src="packaging/screenshots/gameplay_map.png" alt="ShulkDS gameplay and live minimap" width="400">
 </p>
 
 ## Highlights
