@@ -12,6 +12,8 @@
   <a href="https://ko-fi.com/itssenshin"><img src="https://ko-fi.com/img/githubbutton_sm.svg" height="36" alt="Support me on Ko-fi"></a>
 </p>
 
+---
+
 <h1 align="center">
   <picture>
     <source media="(prefers-color-scheme: light)" srcset="packaging/badges/shulk_logo_light.png">
