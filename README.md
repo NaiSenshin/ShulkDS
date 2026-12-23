@@ -12,7 +12,12 @@
   <a href="https://ko-fi.com/itssenshin"><img src="https://ko-fi.com/img/githubbutton_sm.svg" height="36" alt="Support me on Ko-fi"></a>
 </p>
 
-# ShulkDS
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: light)" srcset="packaging/badges/shulk_logo_light.png">
+    <img src="packaging/badges/shulk_logo.png" alt="ShulkDS" width="300">
+  </picture>
+</p>
 
 ShulkDS is a dual-screen Android fork of [Horizon](https://github.com/horizon-rust/horizon) and [Starling](https://github.com/starling-client/starling), a Rust rewrite of *Minecraft: Java Edition 26.3*. It is built for dual-screen Android handhelds like the **Retroid Pocket Duo** and (somewhat) **AYN Thor**, inspired by the 3DS and Wii U editions of Minecraft.
 
