@@ -2252,6 +2252,7 @@ impl Game<'_> {
                             "Loading terrain...",
                         );
                     }
+                    self.send_shulkds_hello();
                 }
                 Event::Features(features) => {
                     if let Some(remote) = &mut self.remote {
@@ -2341,6 +2342,7 @@ impl Game<'_> {
                             "Loading terrain...",
                         );
                     }
+                    self.send_shulkds_hello();
                 }
                 // handleTransfer: "Cannot transfer to server from
                 // singleplayer" (no ServerData), so the world just closes.

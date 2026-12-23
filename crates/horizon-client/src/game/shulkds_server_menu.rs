@@ -21,12 +21,14 @@ use horizon_client::hud::HudBatch;
 use horizon_client::ui;
 use serde::Deserialize;
 
+pub(super) const HELLO_CHANNEL: &str = "shulkds:hello";
 pub(super) const SERVER_MENU_CHANNEL: &str = "shulkds:server_menu";
 pub(super) const SHULK_SERVER_ADDR: &str = "shulk.sensh.in";
 
 const VISIBLE_HOME_ROWS: usize = 4;
 const VISIBLE_TPA_ROWS: usize = 5;
 const VISIBLE_ENCHANT_ROWS: usize = 3;
+const VISIBLE_COMMAND_ROWS: usize = 4;
 const LOGO_ASPECT: f32 = 1024.0 / 259.0;
 
 const fn rgba(r: u8, g: u8, b: u8, a: u8) -> u32 {
@@ -144,6 +146,49 @@ pub(super) struct ServerEnchantEntry {
     pub(super) obtain: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CommandMode {
+    Run,
+    Suggest,
+    Url,
+}
+
+fn default_command_mode() -> String {
+    "run".to_string()
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub(super) struct ServerCommandEntry {
+    #[serde(default)]
+    pub(super) cmd: String,
+    #[serde(default)]
+    pub(super) label: String,
+    #[serde(default)]
+    pub(super) desc: String,
+    #[serde(default = "default_command_mode")]
+    pub(super) mode: String,
+}
+
+impl ServerCommandEntry {
+    fn command_mode(&self) -> CommandMode {
+        match self.mode.trim().to_ascii_lowercase().as_str() {
+            "suggest" => CommandMode::Suggest,
+            "url" => CommandMode::Url,
+            _ => CommandMode::Run,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub(super) struct ServerBadgeEntry {
+    #[serde(default)]
+    pub(super) label: String,
+    #[serde(default)]
+    pub(super) value: String,
+    #[serde(default)]
+    pub(super) color: String,
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 struct ServerMenuSnapshot {
     #[serde(default)]
@@ -162,6 +207,12 @@ struct ServerMenuSnapshot {
     players: Vec<ServerPlayerEntry>,
     #[serde(default)]
     enchants: Vec<ServerEnchantEntry>,
+    #[serde(default)]
+    commands: Vec<ServerCommandEntry>,
+    #[serde(default)]
+    banner: String,
+    #[serde(default)]
+    badges: Vec<ServerBadgeEntry>,
 }
 
 #[derive(Clone, Debug)]
@@ -184,6 +235,8 @@ enum MenuAction {
     DenyTpa(String),
     SendTpa(String),
     RunCommand(String),
+    SuggestCommand(String),
+    OpenUrl(String),
 }
 
 struct QuickCommand {
@@ -239,6 +292,9 @@ pub(super) struct ServerMenuState {
     pub(super) tpa_requests: Vec<ServerTpaRequest>,
     pub(super) players: Vec<ServerPlayerEntry>,
     pub(super) enchants: Vec<ServerEnchantEntry>,
+    pub(super) commands: Vec<ServerCommandEntry>,
+    pub(super) banner: String,
+    pub(super) badges: Vec<ServerBadgeEntry>,
     pub(super) loaded: bool,
     pub(super) setting_home: bool,
     pub(super) home_name_input: String,
@@ -260,9 +316,20 @@ impl ServerMenuState {
         self.tpa_requests = snap.tpa_requests;
         self.players = snap.players;
         self.enchants = snap.enchants;
+        self.commands = snap.commands;
+        self.banner = snap.banner;
+        self.badges = snap.badges;
         self.loaded = true;
         self.clamp_selection();
         true
+    }
+
+    pub(super) fn command_count(&self) -> usize {
+        if self.commands.is_empty() {
+            QUICK_COMMANDS.len()
+        } else {
+            self.commands.len()
+        }
     }
 
     pub(super) fn reset_for_disconnect(&mut self) {
@@ -280,7 +347,7 @@ impl ServerMenuState {
             }
             ServerMenuTab::Tpa => self.tpa_requests.len() + self.players.len(),
             ServerMenuTab::Enchants => self.enchants.len(),
-            ServerMenuTab::Commands => QUICK_COMMANDS.len(),
+            ServerMenuTab::Commands => self.command_count(),
         }
     }
 
@@ -336,6 +403,16 @@ impl ServerMenuState {
                     self.scroll = self.selected + 1 - VISIBLE_ENCHANT_ROWS;
                 }
                 let max_scroll = total.saturating_sub(VISIBLE_ENCHANT_ROWS);
+                self.scroll = self.scroll.min(max_scroll);
+            }
+            ServerMenuTab::Commands => {
+                let total = self.command_count();
+                if self.selected < self.scroll {
+                    self.scroll = self.selected;
+                } else if self.selected >= self.scroll + VISIBLE_COMMAND_ROWS {
+                    self.scroll = self.selected + 1 - VISIBLE_COMMAND_ROWS;
+                }
+                let max_scroll = total.saturating_sub(VISIBLE_COMMAND_ROWS);
                 self.scroll = self.scroll.min(max_scroll);
             }
             _ => {
@@ -415,6 +492,34 @@ fn wrap_text_lines(
         lines.push(current);
     }
     lines
+}
+
+fn badge_bg_color(color: &str) -> u32 {
+    match color.trim().to_ascii_lowercase().as_str() {
+        "red" | "dark_red" | "crimson" | "danger" => rgba(138, 34, 34, 245),
+        "green" | "dark_green" | "lime" | "success" => rgba(34, 98, 54, 245),
+        "yellow" | "gold" | "amber" | "orange" | "warn" | "warning" => rgba(148, 98, 22, 245),
+        "blue" | "dark_blue" | "aqua" | "cyan" | "info" => rgba(34, 78, 128, 245),
+        "purple" | "dark_purple" | "light_purple" | "magenta" | "pink" => rgba(92, 42, 134, 245),
+        _ => rgba(88, 82, 96, 245),
+    }
+}
+
+fn command_action(entry: &ServerCommandEntry) -> Option<MenuAction> {
+    match entry.command_mode() {
+        CommandMode::Run => {
+            let trimmed = entry.cmd.trim();
+            (!trimmed.is_empty()).then(|| MenuAction::RunCommand(trimmed.to_string()))
+        }
+        CommandMode::Suggest => {
+            let kept = entry.cmd.trim_start();
+            (!kept.trim().is_empty()).then(|| MenuAction::SuggestCommand(kept.to_string()))
+        }
+        CommandMode::Url => {
+            let trimmed = entry.cmd.trim();
+            (!trimmed.is_empty()).then(|| MenuAction::OpenUrl(trimmed.to_string()))
+        }
+    }
 }
 
 fn world_badge(world: &str) -> (&'static str, u32) {
@@ -577,6 +682,55 @@ impl Game<'_> {
             && self
                 .server_address()
                 .is_some_and(is_shulk_server_address)
+    }
+
+    pub(super) fn send_shulkds_hello(&mut self) {
+        if self.remote.is_none() {
+            return;
+        }
+        let version = {
+            #[cfg(target_os = "android")]
+            {
+                crate::android::app_version().map_or_else(
+                    || {
+                        option_env!("HORIZON_VERSION")
+                            .unwrap_or(env!("CARGO_PKG_VERSION"))
+                            .to_owned()
+                    },
+                    |(v, _)| v,
+                )
+            }
+            #[cfg(not(target_os = "android"))]
+            {
+                option_env!("HORIZON_VERSION")
+                    .unwrap_or(env!("CARGO_PKG_VERSION"))
+                    .to_owned()
+            }
+        };
+        let dev = {
+            #[cfg(target_os = "android")]
+            {
+                crate::android::package_id().is_some_and(|id| id.ends_with(".dev"))
+                    || version.contains("-dev")
+            }
+            #[cfg(not(target_os = "android"))]
+            {
+                version.contains("-dev")
+            }
+        };
+        let data = serde_json::json!({
+            "client": "shulkds",
+            "version": version,
+            "dev": dev,
+        })
+        .to_string()
+        .into_bytes();
+        self.send(horizon_protocol::packets::play::Serverbound::CustomPayload(
+            horizon_protocol::packets::configuration::CustomPayload {
+                channel: HELLO_CHANNEL.to_string(),
+                data,
+            },
+        ));
     }
 
     pub(super) fn request_shulkds_server_menu(&mut self) {
@@ -748,6 +902,34 @@ impl Game<'_> {
                     self.capture(true);
                 }
                 self.send_chat(&cmd);
+            }
+            MenuAction::SuggestCommand(cmd) => {
+                self.audio.play_button_click();
+                self.shulkds_server_menu.setting_home = false;
+                self.pad.menu.close_osk();
+                self.screen = Screen::Playing;
+                self.open_chat(&cmd);
+            }
+            MenuAction::OpenUrl(url) => {
+                self.audio.play_button_click();
+                let trimmed = url.trim();
+                let is_web_url = trimmed.starts_with("https://") || trimmed.starts_with("http://");
+                if is_web_url {
+                    super::packs::open_uri(trimmed);
+                } else {
+                    use horizon_client::clipboard::Clipboard;
+                    self.clipboard.set(trimmed);
+                    self.shulkds_server_menu.setting_home = false;
+                    self.pad.menu.close_osk();
+                    self.screen = Screen::Playing;
+                    if self.focused {
+                        self.capture(true);
+                    }
+                    self.chat_line(
+                        horizon_client::text::Text::literal(format!("Copied: {trimmed}")),
+                        horizon_client::chat::ChatSource::Client,
+                    );
+                }
             }
         }
     }
@@ -999,7 +1181,16 @@ impl Game<'_> {
                 self.request_shulkds_server_menu();
             }
             ServerMenuTab::Commands => {
-                if let Some(cmd) = QUICK_COMMANDS.get(idx) {
+                if !self.shulkds_server_menu.commands.is_empty() {
+                    if let Some(action) = self
+                        .shulkds_server_menu
+                        .commands
+                        .get(idx)
+                        .and_then(command_action)
+                    {
+                        self.execute_server_menu_action(action);
+                    }
+                } else if let Some(cmd) = QUICK_COMMANDS.get(idx) {
                     if cmd.sync_only {
                         self.execute_server_menu_action(MenuAction::Refresh);
                     } else {
@@ -1090,6 +1281,42 @@ impl Game<'_> {
             batch.text(a, "SHULK", logo_x, logo_y + 2.5, TEXT_WHITE, true);
         }
 
+        // Optional status badges right-aligned inside the purple header bar.
+        if !self.shulkds_server_menu.badges.is_empty() {
+            let min_x = logo_x + logo_w + 8.0;
+            let mut right_x = px + pw - 9.0;
+            let pill_h = 11.0;
+            let pill_y = py + 3.0 + (hdr_h - pill_h) * 0.5;
+            let badge_scale = 0.72;
+            for badge in self.shulkds_server_menu.badges.iter().rev() {
+                let lbl = badge.label.trim();
+                let val = badge.value.trim();
+                let text = match (lbl.is_empty(), val.is_empty()) {
+                    (true, true) => continue,
+                    (false, true) => lbl.to_string(),
+                    (true, false) => val.to_string(),
+                    (false, false) => format!("{lbl}: {val}"),
+                };
+                let tw = HudBatch::text_width(a, &text) * badge_scale;
+                let bw = tw + 6.0;
+                let bx = right_x - bw;
+                if bx < min_x {
+                    break;
+                }
+                batch.fill(a, bx, pill_y, bw, pill_h, badge_bg_color(&badge.color));
+                batch.text_scaled(
+                    a,
+                    &text,
+                    bx + 3.0,
+                    pill_y + (pill_h - 8.0 * badge_scale) * 0.5 + 0.5,
+                    badge_scale,
+                    TEXT_WHITE,
+                    true,
+                );
+                right_x = bx - 3.0;
+            }
+        }
+
         // Official 9-slice tabs with LB/RB pills.
         let tab_y = py + 30.0;
         let lb_w = draw_pill(batch, a, px + 8.0, tab_y + 2.0, 12.0, "LB", rgba(58, 30, 88, 240), TEXT_WHITE);
@@ -1129,11 +1356,27 @@ impl Game<'_> {
             });
         }
 
-        // Recessed content panel.
+        // Optional compact notice banner between tabs and recessed panel.
+        let banner_trimmed = self.shulkds_server_menu.banner.trim();
+        let has_banner = !banner_trimmed.is_empty();
+        let mut cy = py + 50.0;
+        let mut ch = ph - 69.0;
         let cx = px + 8.0;
-        let cy = py + 50.0;
         let cw = pw - 16.0;
-        let ch = ph - 69.0;
+        if has_banner {
+            let bh = 12.0;
+            batch.fill(a, cx, cy - 1.0, cw, bh, rgba(72, 38, 108, 240));
+            batch.fill(a, cx, cy + bh - 2.0, cw, 1.0, HEADER_LINE);
+            let b_lines = wrap_text_lines(a, banner_trimmed, cw - 12.0, 0.72, 1);
+            if let Some(line) = b_lines.first() {
+                let lw = HudBatch::text_width(a, line) * 0.72;
+                let lx = cx + ((cw - lw) * 0.5).max(4.0);
+                batch.text_scaled(a, line, lx, cy + 2.0, 0.72, TEXT_FOCUS, true);
+            }
+            cy += bh + 2.0;
+            ch -= bh + 2.0;
+        }
+        // Recessed content panel.
         draw_legacy_panel_tinted(batch, a, [cx, cy, cw, ch], true, RECESS_TINT);
 
         let ix = cx + 6.0;
@@ -1230,9 +1473,9 @@ impl Game<'_> {
                     );
 
                     let homes = self.shulkds_server_menu.homes.clone();
-                    let list_y = iy + 14.0;
-                    let row_h = 23.0;
-                    let row_gap = 3.0;
+                    let list_y = iy + if has_banner { 13.0 } else { 14.0 };
+                    let row_h = if has_banner { 20.0 } else { 23.0 };
+                    let row_gap = if has_banner { 2.0 } else { 3.0 };
 
                     if homes.is_empty() {
                         let msg = if self.shulkds_server_menu.loaded {
@@ -1336,8 +1579,8 @@ impl Game<'_> {
                 let reqs = self.shulkds_server_menu.tpa_requests.clone();
                 let players = self.shulkds_server_menu.players.clone();
                 let total = reqs.len() + players.len();
-                let row_h = 21.0;
-                let row_gap = 3.0;
+                let row_h = if has_banner { 19.0 } else { 21.0 };
+                let row_gap = if has_banner { 2.0 } else { 3.0 };
 
                 if total == 0 {
                     let msg = if self.shulkds_server_menu.loaded {
@@ -1534,7 +1777,7 @@ impl Game<'_> {
                         panel_shadow,
                     );
                 } else {
-                    let card_h = 41.0;
+                    let card_h = if has_banner { 37.0 } else { 41.0 };
                     let gap = 3.0;
                     let end = (self.shulkds_server_menu.scroll + VISIBLE_ENCHANT_ROWS)
                         .min(enchants.len());
@@ -1645,10 +1888,22 @@ impl Game<'_> {
                 }
             }
             ServerMenuTab::Commands => {
-                let card_h = 28.0;
-                let gap = 4.0;
-                for (i, cmd) in QUICK_COMMANDS.iter().enumerate() {
-                    let ry = iy + 1.0 + i as f32 * (card_h + gap);
+                let card_h = if has_banner { 25.0 } else { 28.0 };
+                let gap = if has_banner { 3.0 } else { 4.0 };
+                let use_server = !self.shulkds_server_menu.commands.is_empty();
+                let server_cmds = if use_server {
+                    self.shulkds_server_menu.commands.clone()
+                } else {
+                    Vec::new()
+                };
+                let total = if use_server {
+                    server_cmds.len()
+                } else {
+                    QUICK_COMMANDS.len()
+                };
+                let end = (self.shulkds_server_menu.scroll + VISIBLE_COMMAND_ROWS).min(total);
+                for (slot, i) in (self.shulkds_server_menu.scroll..end).enumerate() {
+                    let ry = iy + 1.0 + slot as f32 * (card_h + gap);
                     let focused = self.shulkds_server_menu.selected == i;
                     let rect = [ix, ry, iw, card_h];
                     draw_official_btn(
@@ -1658,35 +1913,89 @@ impl Game<'_> {
                         focused,
                         if focused { BTN_TINT_PRIMARY_FOCUS } else { BTN_TINT_DEFAULT },
                     );
+
+                    let (title, subtitle, badge, badge_bg, action) = if use_server {
+                        let entry = &server_cmds[i];
+                        let cmd = entry.cmd.trim();
+                        let label = if entry.label.trim().is_empty() {
+                            cmd
+                        } else {
+                            entry.label.trim()
+                        };
+                        let desc = entry.desc.trim();
+                        let mode = entry.command_mode();
+                        let (badge_txt, bg) = match mode {
+                            CommandMode::Run => (cmd, rgba(58, 30, 88, 240)),
+                            CommandMode::Suggest => (cmd, rgba(34, 78, 128, 240)),
+                            CommandMode::Url => ("OPEN LINK", rgba(34, 98, 54, 240)),
+                        };
+                        let act = command_action(entry)
+                            .unwrap_or_else(|| MenuAction::RunCommand(cmd.to_string()));
+                        (label, desc, badge_txt, bg, act)
+                    } else {
+                        let entry = &QUICK_COMMANDS[i];
+                        let action = if entry.sync_only {
+                            MenuAction::Refresh
+                        } else {
+                            MenuAction::RunCommand(entry.command.to_string())
+                        };
+                        (entry.title, entry.subtitle, entry.badge, rgba(58, 30, 88, 240), action)
+                    };
+
+                    let bw = HudBatch::text_width(a, badge) + 10.0;
+                    let text_max_w = (iw - bw - 20.0).max(72.0);
+                    let title_lines = wrap_text_lines(a, title, text_max_w, 1.0, 1);
+                    let shown_title = title_lines.first().map(String::as_str).unwrap_or(title);
                     batch.text(
                         a,
-                        cmd.title,
+                        shown_title,
                         ix + 8.0,
-                        ry + 5.0,
+                        ry + if has_banner { 3.5 } else { 5.0 },
                         if focused { TEXT_FOCUS } else { TEXT_WHITE },
                         true,
                     );
-                    batch.text(a, cmd.subtitle, ix + 8.0, ry + 16.0, TEXT_SUB, true);
+                    if !subtitle.is_empty() {
+                        let desc_lines = wrap_text_lines(a, subtitle, text_max_w, 0.85, 1);
+                        let shown_desc = desc_lines.first().map(String::as_str).unwrap_or(subtitle);
+                        batch.text_scaled(
+                            a,
+                            shown_desc,
+                            ix + 8.0,
+                            ry + if has_banner { 14.0 } else { 16.5 },
+                            0.85,
+                            TEXT_SUB,
+                            true,
+                        );
+                    }
 
-                    let bw = HudBatch::text_width(a, cmd.badge) + 10.0;
                     draw_pill(
                         batch,
                         a,
                         ix + iw - bw - 6.0,
-                        ry + 8.0,
+                        ry + (card_h - 12.0) * 0.5,
                         12.0,
-                        cmd.badge,
-                        rgba(58, 30, 88, 240),
+                        badge,
+                        badge_bg,
                         if focused { TEXT_FOCUS } else { TEXT_WHITE },
                     );
-                    self.shulkds_server_menu.hits.push(HitRect {
-                        rect,
-                        action: if cmd.sync_only {
-                            MenuAction::Refresh
-                        } else {
-                            MenuAction::RunCommand(cmd.command.to_string())
-                        },
-                    });
+                    self.shulkds_server_menu.hits.push(HitRect { rect, action });
+                }
+                if total > VISIBLE_COMMAND_ROWS {
+                    let page_txt = format!(
+                        "{}/{}",
+                        self.shulkds_server_menu.selected + 1,
+                        total
+                    );
+                    let ptw = HudBatch::text_width(a, &page_txt) * 0.68;
+                    batch.text_scaled(
+                        a,
+                        &page_txt,
+                        ix + iw - ptw - 2.0,
+                        cy + ch - 10.5,
+                        0.68,
+                        panel_muted,
+                        panel_shadow,
+                    );
                 }
             }
         }
@@ -1753,6 +2062,85 @@ mod tests {
         assert_eq!(state.enchants[1].name, "Curse of Fragility");
         assert_eq!(state.enchants[1].max_level, 1);
         assert!(state.enchants[1].curse);
+    }
+
+    #[test]
+    fn parses_server_menu_commands_and_falls_back_when_missing_or_empty() {
+        let mut state = ServerMenuState::default();
+        state.tab = ServerMenuTab::Commands;
+
+        // Missing commands -> fallback to QUICK_COMMANDS.
+        let missing = br#"{"server":"Shulk Server"}"#;
+        assert!(state.apply_payload(missing));
+        assert!(state.commands.is_empty());
+        assert_eq!(state.item_count(), QUICK_COMMANDS.len());
+
+        // Populated commands -> preserves server order and scrolls.
+        let full = br#"{"server":"Shulk Server","commands":[{"cmd":"/spawn","label":"Spawn","desc":"Teleport back to Spawn (5s countdown)"},{"cmd":"/clearlag time","label":"ClearLag Time","desc":"Check time until next entity clear"},{"cmd":"/trade","label":"Trade","desc":"Trade with a nearby player"},{"cmd":"/homes","label":"Homes","desc":"List saved homes"},{"cmd":"/rules","label":"Rules","desc":"Show server rules"}]}"#;
+        assert!(state.apply_payload(full));
+        assert_eq!(state.commands.len(), 5);
+        assert_eq!(state.item_count(), 5);
+        assert_eq!(state.commands[0].cmd, "/spawn");
+        assert_eq!(state.commands[1].label, "ClearLag Time");
+        assert_eq!(state.commands[2].desc, "Trade with a nearby player");
+
+        // Scrolling down to the last entry updates scroll offset.
+        state.selected = 4;
+        state.ensure_visible();
+        assert_eq!(state.scroll, 1);
+
+        // Live reload with fewer entries clamps selection and scroll immediately.
+        let shorter = br#"{"server":"Shulk Server","commands":[{"cmd":"/spawn","label":"Spawn","desc":"Back to spawn"},{"cmd":"/trade","label":"Trade","desc":"Open trade"}]}"#;
+        assert!(state.apply_payload(shorter));
+        assert_eq!(state.commands.len(), 2);
+        assert_eq!(state.selected, 1);
+        assert_eq!(state.scroll, 0);
+
+        // Empty commands array -> falls back to QUICK_COMMANDS.
+        let empty = br#"{"server":"Shulk Server","commands":[]}"#;
+        assert!(state.apply_payload(empty));
+        assert!(state.commands.is_empty());
+        assert_eq!(state.item_count(), QUICK_COMMANDS.len());
+    }
+
+    #[test]
+    fn parses_command_modes_banner_and_badges() {
+        let mut state = ServerMenuState::default();
+        let json = br#"{
+            "server": "Shulk Server",
+            "banner": "Event tonight at 8pm!",
+            "badges": [
+                {"label": "End", "value": "Closed", "color": "red"},
+                {"label": "TPS", "value": "20", "color": "unknown_color"}
+            ],
+            "commands": [
+                {"cmd": "/spawn", "label": "Spawn", "desc": "Go to spawn"},
+                {"cmd": "/trade ", "label": "Trade", "desc": "Trade with player", "mode": "suggest"},
+                {"cmd": "https://shulk.sensh.in", "label": "Website", "desc": "Open site", "mode": "url"}
+            ]
+        }"#;
+        assert!(state.apply_payload(json));
+        assert_eq!(state.banner, "Event tonight at 8pm!");
+        assert_eq!(state.badges.len(), 2);
+        assert_eq!(state.badges[0].label, "End");
+        assert_eq!(badge_bg_color(&state.badges[0].color), rgba(138, 34, 34, 245));
+        assert_eq!(badge_bg_color(&state.badges[1].color), rgba(88, 82, 96, 245));
+
+        assert_eq!(state.commands[0].command_mode(), CommandMode::Run);
+        assert_eq!(
+            command_action(&state.commands[0]),
+            Some(MenuAction::RunCommand("/spawn".to_string()))
+        );
+        assert_eq!(state.commands[1].command_mode(), CommandMode::Suggest);
+        assert_eq!(
+            command_action(&state.commands[1]),
+            Some(MenuAction::SuggestCommand("/trade ".to_string()))
+        );
+        assert_eq!(state.commands[2].command_mode(), CommandMode::Url);
+        assert_eq!(
+            command_action(&state.commands[2]),
+            Some(MenuAction::OpenUrl("https://shulk.sensh.in".to_string()))
+        );
     }
 
     #[test]

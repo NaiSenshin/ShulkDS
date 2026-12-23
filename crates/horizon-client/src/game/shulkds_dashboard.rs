@@ -994,23 +994,23 @@ impl Game<'_> {
                         &self.gui.atlas,
                         high_sprite,
                         tx,
-                        lay.tab_y,
+                        lay.tab_y + 2.0,
                         tw,
-                        lay.tab_h + 4.0,
+                        lay.tab_h + 2.0,
                         u32::MAX,
                     );
                 } else {
                     batch.fill(
                         &self.gui.atlas,
                         tx,
-                        lay.tab_y,
+                        lay.tab_y + 2.0,
                         tw,
-                        lay.tab_h + 3.0,
+                        lay.tab_h + 1.0,
                         PANEL_BG,
                     );
                 }
             } else {
-                let ty = lay.tab_y + 2.0;
+                let ty = lay.tab_y + 4.0;
                 let th = lay.tab_h - 1.0;
                 if self.gui.atlas.sprites.contains_key("legacy/tiles/low_tab") {
                     nine_slice(
@@ -1031,9 +1031,9 @@ impl Game<'_> {
             let inner_x = tx + 2.0;
             let inner_w = (tw - 4.0).max(16.0);
             let cy = if is_active {
-                lay.tab_y + 0.5 + lay.tab_h * 0.5
+                lay.tab_y + 2.5 + lay.tab_h * 0.5
             } else {
-                lay.tab_y + 1.5 + lay.tab_h * 0.5
+                lay.tab_y + 3.5 + lay.tab_h * 0.5
             };
             let label = if tw >= 68.0 {
                 tab.title()
